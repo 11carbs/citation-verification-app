@@ -184,6 +184,8 @@ class EvidenceResolver:
             notes.append(match_note)
         if reference.ref_number != pair.ref_number:
             notes.append(f"⚠️ 查摘要回傳的 ref 編號（{reference.ref_number}）與這一筆（{pair.ref_number}）不符")
+            return SourceEvidence(ref_number=pair.ref_number, note="；".join(notes),
+                                  full_text=full, reference=reference)
         if _status_value(reference.source_status) == SourceStatus.GOT_ABSTRACT.value \
                 and reference.abstract.strip():
             if not reference.abstract_source:
@@ -248,9 +250,12 @@ def _combined_note(full: FullTextResult, reference: ReferenceLookupResult) -> st
 
 
 def _reused(evidence: SourceEvidence, ref_number: int) -> SourceEvidence:
+    reference = evidence.reference
+    if reference is not None and reference.ref_number == evidence.ref_number:
+        reference = replace(reference, ref_number=ref_number)
     return SourceEvidence(
         ref_number=ref_number, text=evidence.text, basis=evidence.basis,
         source=evidence.source, url=evidence.url, converter=evidence.converter,
-        note=evidence.note, full_text=evidence.full_text, reference=evidence.reference,
+        note=evidence.note, full_text=evidence.full_text, reference=reference,
         reused=True,
     )

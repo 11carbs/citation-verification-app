@@ -1,5 +1,7 @@
 # Citation Verification Prototype
 
+第三人的第二階段批次查核、Prompt 與人工評估方式見 [第二階段實驗操作](docs/stage-two-experiment.md)。
+
 ## 第二階段開發：文件轉換（開發分支）
 
 新增側欄「Document conversion」頁面，只接受 PDF、DOCX 論文上傳（單檔 30 MiB 以下）。兩種檔案都轉成系統內部的 Markdown，並可下載 Markdown 與文件結構 JSON；空檔、無文字的掃描 PDF 與損壞檔案會顯示錯誤。HTML、XML、MD、TXT 與舊版 DOC 均不接受上傳。

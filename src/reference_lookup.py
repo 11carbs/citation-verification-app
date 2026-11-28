@@ -861,7 +861,10 @@ class ReferenceLookupAdapter:
         self._scholar_cache = scholar_cache if scholar_cache is not None else {}
 
     def lookup(self, pair: CitationPair) -> ReferenceLookupResult:
-        meta = extract_reference_metadata(pair.ref_raw)
+        return self.lookup_with_metadata(pair, extract_reference_metadata(pair.ref_raw))
+
+    def lookup_with_metadata(self, pair: CitationPair, meta: ReferenceMetadata) -> ReferenceLookupResult:
+        """Reuse the same fallback with metadata already checked by the caller."""
         # 用書目本身當鍵，不可以用 ref 編號：同一個 adapter 跑第二篇論文時，
         # 第二篇的 [1] 會拿到第一篇 [1] 的摘要
         memo = _memo_key(meta, pair.ref_raw)

@@ -6,6 +6,8 @@
 3. 全文和摘要各自為什麼沒拿到要分開寫，不可以併成一句「查詢失敗」
 """
 
+from dataclasses import replace
+
 import pytest
 
 from src.adapters import ReferenceLookupResult
@@ -185,6 +187,31 @@ def test_same_ref_number_in_a_different_paper_is_not_reused():
     assert second.text == "ISIK FULL TEXT"
     assert second.reused is False
     assert fetcher.calls == 2
+
+
+def test_cached_abstract_rebinds_both_reference_numbers():
+    fetcher = FakeFetcher(FullTextResult(status=FullTextStatus.NO_OPEN_ACCESS))
+    lookup = FakeLookup(abstract_ok())
+    resolver = EvidenceResolver(fetcher, lookup)
+
+    first = resolver.resolve(pair(1))
+    other = resolver.resolve(pair(17))
+
+    assert first.reference.ref_number == 1
+    assert other.ref_number == other.reference.ref_number == 17
+    assert other.text == first.text
+    assert lookup.calls == 1
+
+
+def test_mismatched_abstract_cannot_become_valid_under_the_next_references_number():
+    fetcher = FakeFetcher(FullTextResult(status=FullTextStatus.NO_OPEN_ACCESS))
+    lookup = FakeLookup(replace(abstract_ok(), ref_number=17))
+    resolver = EvidenceResolver(fetcher, lookup)
+
+    evidence = resolver.resolve(pair(1))
+    assert evidence.basis is EvidenceBasis.UNAVAILABLE
+    assert not evidence.text
+    assert not resolver.resolve(pair(17)).reused
 
 
 def test_the_fetcher_receives_this_pair_s_own_bibliography():
