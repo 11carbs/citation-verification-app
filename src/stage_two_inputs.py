@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import random
+import re
 
+from src.abstract_sources import doi_value
+from src.reference_metadata import extract_reference_metadata
 from src.schemas import EvidenceBasis
+
+
+SNAPSHOT_VERSION = "stage-two-evidence.v2"
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+MAX_EVIDENCE_CHARS = 60_000
+MAX_CLAIM_CHARS = 20_000
+MAX_TITLE_CHARS = 2_000
+CONFLICT_STATUSES = frozenset({"identifier_conflict", "title_disagreement", "identity_conflict",
+                               "source_mismatch", "reference_mismatch", "contradicted"})
+VERIFIED_STATUSES = frozenset({"crossref_doi", "crossref_match", "arxiv_id", "verified"})
+FAILED_STATUSES = frozenset({"internal_error", "lookup_failed", "network_error", "http_error",
+                             "missing_title", "no_match", "not_found", "unresolved", "no_candidate",
+                             "low_score", "author_mismatch", "year_mismatch", "wrong_type"})
 
 
 def canonical(value: object) -> str:
@@ -17,6 +34,17 @@ def canonical(value: object) -> str:
 
 def fingerprint(value: object) -> str:
     return sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
+def audit_json(value: object):
+    """Preserve malformed response values as diagnostic strings in JSON audit fields."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"<non-finite:{value}>"
+    if isinstance(value, dict):
+        return {key: audit_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [audit_json(item) for item in value]
+    return value
 
 
 @dataclass(frozen=True)
@@ -60,6 +88,12 @@ class EvidenceSnapshot:
     fulltext_requests: tuple[dict, ...] = ()
     abstract_requests: tuple[dict, ...] = ()
     converter: str = ""
+    identity_status: str = ""
+    source_identity: str = ""
+    source_version: str = ""
+    acquisition: str = ""
+    timing: dict | None = None
+    cache_hits: dict | None = None
 
     def __post_init__(self) -> None:
         supported = {EvidenceBasis.TITLE, EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT, EvidenceBasis.UNAVAILABLE}
@@ -84,6 +118,30 @@ class PreparedReference:
     first_author: str = ""
     publication_year: int | None = None
     requests: tuple[dict, ...] = ()
+    version: str = ""
+    title_source: str = "bibliography"
+    cache_hit: bool = False
+    timing: dict | None = None
+
+    @property
+    def identity_state(self) -> str:
+        if self.identity_status in CONFLICT_STATUSES:
+            return "conflict"
+        if self.identity_status in VERIFIED_STATUSES:
+            return "checked"
+        if self.identity_status in FAILED_STATUSES:
+            return "check_failed"
+        return "unchecked"
+
+    @property
+    def source_identity(self) -> str:
+        if self.doi:
+            return f"doi:{doi_value(self.doi)}"
+        if self.arxiv_id:
+            return f"arxiv:{self.arxiv_id.lower()}"
+        if self.url:
+            return self.url
+        return "bibliography:" + fingerprint([self.title, self.first_author, self.publication_year])
 
 
 @dataclass(frozen=True)
@@ -91,6 +149,21 @@ class InputCase:
     case: CitationCase
     reference: PreparedReference | None = None
     evidence: EvidenceSnapshot | None = None
+    admitted_snapshot: bool = False
+
+
+def snapshot_binding(case: CitationCase, reference: PreparedReference, evidence: EvidenceSnapshot) -> dict:
+    return {
+        "version": SNAPSHOT_VERSION,
+        "bibliography_fingerprint": fingerprint([case.document_id, case.pair_id, case.ref_id, case.ref_raw,
+                                                  case.claim_text, case.doi, case.url, case.title]),
+        "reference_fingerprint": fingerprint([reference.source_identity, reference.title,
+                                               reference.identity_status, reference.version]),
+        "content_fingerprint": fingerprint(evidence.text),
+        "evidence_fingerprint": fingerprint([evidence.basis, evidence.text, evidence.source, evidence.url,
+                                              evidence.locations, evidence.source_identity, evidence.source_version,
+                                              evidence.identity_status, evidence.acquisition, evidence.converter]),
+    }
 
 
 def _required_string(obj: dict, key: str) -> str:
@@ -114,6 +187,25 @@ def _string(obj: dict, key: str) -> str:
     return value
 
 
+def _locations(obj: dict) -> tuple[dict, ...]:
+    locations = _array(obj, "source_locations", dict, required=True)
+    if not locations:
+        raise ValueError("交接項目缺少原文位置。")
+    for location in locations:
+        _required_string(location, "block_id")
+        _required_string(location, "locator")
+        start, end, page = (location.get(field) for field in ("line_start", "line_end", "page"))
+        if (type(start) is not int or type(end) is not int or not 1 <= start <= end
+                or page is not None and (type(page) is not int or page < 1)):
+            raise ValueError("交接項目的行號或頁碼無效。")
+        box = location.get("bbox")
+        if box is not None and (not isinstance(box, list) or len(box) != 4 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in box
+        ) or box[0] > box[2] or box[1] > box[3]):
+            raise ValueError("交接項目的座標無效。")
+    return locations
+
+
 def _handoff_case(pair: dict, document_id: str, bibliography: dict) -> CitationCase:
     if pair.get("schema_version") != "citation-handoff.v1" or pair.get("document_id") != document_id:
         raise ValueError("引用配對的 schema 或文件 ID 不符。")
@@ -132,17 +224,31 @@ def _handoff_case(pair: dict, document_id: str, bibliography: dict) -> CitationC
             len(set(candidate_ids)) < 2 or any(candidate not in bibliography for candidate in candidate_ids)
         ):
             raise ValueError("歧義配對的候選書目不一致。")
+        _required_string(pair, "error_message")
+        if match_status != "ambiguous" and candidate_ids:
+            raise ValueError("待核對配對的候選或原因不一致。")
         ref, ref_id, ref_raw = {}, "", ""
     else:
         raise ValueError("引用配對狀態無效。")
+    locations = _locations(pair)
+    if tuple(p["block_id"] for p in locations) != _array(pair, "block_ids", str, required=True):
+        raise ValueError("引用配對的位置與區塊不一致。")
+    claim, context = _required_string(pair, "claim_text"), _string(pair, "context")
+    start, end = pair.get("paragraph_char_start"), pair.get("paragraph_char_end")
+    if (start is not None or end is not None) and (
+        type(start) is not int or type(end) is not int or not 0 <= start < end <= len(context)
+        or context[start:end] != claim
+    ):
+        raise ValueError("引用句與原文字元範圍不一致。")
+    if pair.get("citation_group_id") != pair.get("claim_id"):
+        raise ValueError("引用群組與主張 ID 不一致。")
     return CitationCase(
         document_id, _required_string(pair, "pair_id"), ref_id,
         _required_string(pair, "claim_id"), _required_string(pair, "citation_group_id"),
-        _required_string(pair, "claim_text"), _required_string(pair, "citation_marker"), ref_raw,
+        claim, _required_string(pair, "citation_marker"), ref_raw,
         title=_string(ref, "title"), doi=_string(ref, "doi"), url=_string(ref, "url"),
-        authors=_array(ref, "authors", str), year=_string(ref, "year"), context=_string(pair, "context"),
-        source_locations=_array(pair, "source_locations", dict),
-        reference_locations=_array(ref, "source_locations", dict),
+        authors=_array(ref, "authors", str), year=_string(ref, "year"), context=context,
+        source_locations=locations, reference_locations=_locations(ref) if ref else (),
         match_status=match_status, error_message=_string(pair, "error_message"),
         candidate_ref_ids=candidate_ids,
     )
@@ -155,16 +261,20 @@ def _from_batch(payload: dict) -> list[InputCase]:
     if len(bibliography) != len(refs):
         raise ValueError("交接參考文獻 ID 重複。")
     cases = []
+    groups = {}
     for group in ("ready_pairs", "review_pairs"):
         for pair in _array(payload, group, dict, required=True):
             case = _handoff_case(pair, document_id, bibliography)
             if (case.match_status == "matched") != (group == "ready_pairs"):
                 raise ValueError("配對放在錯誤的交接群組。")
+            original = (case.claim_text, case.context, tuple(pair["block_ids"]))
+            if groups.setdefault(case.claim_id, original) != original:
+                raise ValueError("共引配對的原句、上下文或區塊不一致。")
             cases.append(InputCase(case))
     return cases
 
 
-def _from_frozen(payload: dict) -> list[InputCase]:
+def _from_frozen(payload: dict, *, pinned: bool) -> list[InputCase]:
     cases = []
     for item in _array(payload, "cases", dict, required=True):
         data = item.get("case")
@@ -173,6 +283,12 @@ def _from_frozen(payload: dict) -> list[InputCase]:
         for key in ("document_id", "pair_id", "claim_id", "citation_group_id", "claim_text", "citation_marker"):
             _required_string(data, key)
         case = CitationCase(**data)
+        for field in ("title", "doi", "url", "year", "context", "error_message"):
+            _string(data, field)
+        for field in ("authors", "candidate_ref_ids"):
+            _array(data, field, str)
+        for field in ("source_locations", "reference_locations"):
+            _array(data, field, dict)
         if case.match_status not in {"matched", "missing_reference", "ambiguous", "unparsed"}:
             raise ValueError("固定測資的配對狀態無效。")
         if case.match_status != "matched":
@@ -191,22 +307,76 @@ def _from_frozen(payload: dict) -> list[InputCase]:
             raise ValueError("固定的證據快照須有篇名。")
         if evidence.basis == EvidenceBasis.TITLE and evidence.text != reference.title:
             raise ValueError("篇名備援文字必須與記錄的篇名一致。")
-        cases.append(InputCase(case, reference, evidence))
+        if len(evidence.text) > MAX_EVIDENCE_CHARS:
+            raise ValueError("固定證據超過可審查的字數上限。")
+        for field in ("title", "doi", "url", "arxiv_id", "identity_status", "version", "title_source"):
+            _string(reference_data, field)
+        if reference.publication_year is not None and type(reference.publication_year) is not int:
+            raise ValueError("固定證據的出版年份須為整數或空值。")
+        for field in ("source", "url", "source_identity", "source_version", "identity_status", "acquisition"):
+            _string(evidence_data, field)
+        parsed = extract_reference_metadata(case.ref_raw)
+        expected_dois = {doi_value(value) for value in (case.doi, parsed.doi) if doi_value(value)}
+        if expected_dois and expected_dois != {doi_value(reference.doi)}:
+            raise ValueError("固定證據的 DOI 與原始書目衝突。")
+        expected_arxiv = parsed.arxiv_id.casefold()
+        actual_arxiv = reference.arxiv_id.casefold()
+        if expected_arxiv and (
+            expected_arxiv != actual_arxiv if re.search(r"v\d+$", expected_arxiv)
+            else expected_arxiv != re.sub(r"v\d+$", "", actual_arxiv)
+        ):
+            raise ValueError("固定證據的 arXiv ID 與原始書目衝突。")
+        from src.reference_lookup import TITLE_MATCH, title_similarity
+
+        if any(title_similarity(title, reference.title) < TITLE_MATCH for title in (parsed.title, case.title) if title):
+            raise ValueError("固定證據的篇名與原始書目衝突。")
+        current = payload["schema_version"] == SNAPSHOT_VERSION
+        if current and item.get("binding") != snapshot_binding(case, reference, evidence):
+            raise ValueError("固定證據的內容或來源指紋不符。")
+        if evidence.source_identity and evidence.source_identity != reference.source_identity:
+            raise ValueError("固定證據的來源身分與書目不符。")
+        if evidence.source_version and reference.version and evidence.source_version != reference.version:
+            raise ValueError("固定證據的來源版本與書目不符。")
+        source_metadata = extract_reference_metadata(evidence.url)
+        if (source_metadata.doi and reference.doi
+                and doi_value(source_metadata.doi) != doi_value(reference.doi)):
+            raise ValueError("固定證據網址的 DOI 與書目衝突。")
+        if source_metadata.arxiv_id and reference.arxiv_id and (
+            re.sub(r"v\d+$", "", source_metadata.arxiv_id.casefold())
+            != re.sub(r"v\d+$", "", reference.arxiv_id.casefold())
+        ):
+            raise ValueError("固定證據網址的 arXiv ID 與書目衝突。")
+        admitted = bool(current and pinned and reference.identity_state == "checked" and reference.version
+                        and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
+                        and evidence.identity_status == "linked_to_checked_reference"
+                        and evidence.source_identity == reference.source_identity
+                        and evidence.source_version == reference.version and evidence.acquisition
+                        and evidence.source and evidence.url)
+        if not admitted:
+            if reference.identity_state != "conflict":
+                reference = replace(reference, identity_status="fixed_unverified", title_source="supplied_snapshot")
+            if evidence.identity_status not in CONFLICT_STATUSES:
+                evidence = replace(evidence, identity_status="fixed_unverified")
+        cases.append(InputCase(case, reference, evidence, admitted))
     return cases
 
 
-def read_inputs(paths: list[Path]) -> list[InputCase]:
+def read_inputs(paths: list[Path], *, trusted_evidence: frozenset[str] = frozenset()) -> list[InputCase]:
     unique = {}
     for path in paths:
         try:
-            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            if path.stat().st_size > MAX_INPUT_BYTES:
+                raise ValueError("單一輸入檔超過 64 MiB，請拆成多個批次。")
+            raw = path.read_bytes()
+            payload = json.loads(raw.decode("utf-8-sig"))
+            canonical(payload)
             if not isinstance(payload, dict):
                 raise ValueError("頂層資料須為物件。")
             schema = payload.get("schema_version")
             if schema == "citation-batch.v1":
                 cases = _from_batch(payload)
-            elif schema == "stage-two-evidence.v1":
-                cases = _from_frozen(payload)
+            elif schema in ("stage-two-evidence.v1", SNAPSHOT_VERSION):
+                cases = _from_frozen(payload, pinned=sha256(raw).hexdigest() in trusted_evidence)
             else:
                 raise ValueError(f"未支援的輸入版本 {schema!r}。")
             for item in cases:

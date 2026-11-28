@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import replace
+import json
+import os
+from pathlib import Path
 import re
+import tempfile
+import time
 from typing import Protocol
 from urllib.parse import quote
 
@@ -13,13 +19,39 @@ from xml.etree.ElementTree import ParseError
 
 from src.abstract_sources import doi_value
 from src.evidence_retrieval import find_evidence
-from src.fulltext_sources import ARXIV_API, FullTextResult, FullTextStatus
-from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, title_similarity
+from src.fulltext_sources import ARXIV_API, FullTextCache, FullTextResult, FullTextStatus
+from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, title_similarity
 from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
-from src.reference_metadata import ReferenceMetadata, extract_reference_metadata, reference_cache_key
+from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
 from src.source_evidence import EvidenceResolver
-from src.stage_two_inputs import CitationCase, EvidenceSnapshot, PreparedReference
+from src.stage_two_inputs import CitationCase, EvidenceSnapshot, MAX_EVIDENCE_CHARS, PreparedReference, fingerprint
+
+
+MAX_FULLTEXT_CHARS = 8_000_000
+
+
+class StageTwoFullTextCache(FullTextCache):
+    """Write successful full text atomically under the bridge's qualified key."""
+
+    def put(self, key: str, result: FullTextResult) -> None:
+        if not result.ok or len(result.markdown) > MAX_FULLTEXT_CHARS:
+            return
+        temp = None
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.folder, delete=False) as handle:
+                temp = Path(handle.name)
+                json.dump({"status": result.status.value, "markdown": result.markdown,
+                           "source": result.source, "url": result.url, "converter": result.converter,
+                           "note": result.note}, handle, ensure_ascii=False)
+            os.replace(temp, self._path(key))
+        except OSError:
+            pass
+        finally:
+            if temp is not None:
+                with suppress(OSError):
+                    temp.unlink(missing_ok=True)
 
 
 class EvidenceProvider(Protocol):
@@ -40,22 +72,53 @@ def _attempts_since(client, start: int) -> tuple[dict, ...]:
     return tuple(getattr(client, "attempts", ())[start:])
 
 
+def _telemetry(*clients) -> tuple[float, int]:
+    return (sum(getattr(client, "wait_seconds", 0.0) for client in clients),
+            sum(getattr(client, "retry_attempts", 0) for client in clients))
+
+
+def _record_telemetry(timing: dict, stage: str, before: tuple[float, int], *clients) -> None:
+    waited, retries = _telemetry(*clients)
+    timing[f"{stage}_wait_seconds"] = waited - before[0]
+    timing[f"{stage}_retry_attempts"] = retries - before[1]
+
+
+def _arxiv_work(value: str) -> str:
+    return re.sub(r"v\d+$", "", value.casefold())
+
+
+def _identifier_conflicts(expected: ReferenceMetadata, candidate: ReferenceMetadata) -> bool:
+    return bool(
+        expected.doi and candidate.doi and doi_value(expected.doi) != doi_value(candidate.doi)
+        or expected.arxiv_id and candidate.arxiv_id and _arxiv_work(expected.arxiv_id) != _arxiv_work(candidate.arxiv_id)
+        or expected.title and candidate.title and title_similarity(expected.title, candidate.title) < TITLE_MATCH
+    )
+
+
 class LegacyEvidenceProvider:
     """Use existing services while keeping source IDs and Q1 separate from downloads."""
 
-    def __init__(self, resolver: EvidenceResolver) -> None:
+    def __init__(self, resolver: EvidenceResolver, cache: StageTwoFullTextCache | None = None) -> None:
         self.resolver = resolver
+        self.cache = cache
         self._references: dict[tuple, PreparedReference] = {}
         self._slots: dict[tuple[str, str], int] = {}
         self._fulltext: dict[str, FullTextResult] = {}
 
     def prepare(self, case: CitationCase) -> PreparedReference:
         parsed = extract_reference_metadata(case.ref_raw)
+        linked_url = extract_reference_metadata(case.url)
+        supplied = ReferenceMetadata(title=case.title, doi=doi_value(case.doi) or linked_url.doi,
+                                     url=case.url, arxiv_id=linked_url.arxiv_id)
+        if _identifier_conflicts(parsed, supplied):
+            return replace(self._as_prepared(parsed), identity_status="identifier_conflict",
+                           note="交接書目與原始書目的 DOI 或篇名衝突")
         year = re.fullmatch(r"(\d{4})[a-z]?", case.year, re.I)
         meta = replace(
             parsed,
             title=parsed.title or case.title.strip(), doi=parsed.doi or doi_value(case.doi),
-            url=parsed.url or case.url, first_author=parsed.first_author or next(iter(case.authors), ""),
+            url=parsed.url or case.url, arxiv_id=parsed.arxiv_id or linked_url.arxiv_id,
+            first_author=parsed.first_author or next(iter(case.authors), ""),
             publication_year=parsed.publication_year or (int(year[1]) if year else None),
         )
         raw_key = " ".join(re.sub(r"^\s*\[\d+\]\s*", "", case.ref_raw).split())
@@ -63,18 +126,22 @@ class LegacyEvidenceProvider:
                      meta.publication_year, meta.url)
         cached = self._references.get(cache_key)
         if cached is not None:
-            return replace(cached, requests=())
-        http = self.resolver.lookup.http
+            return replace(cached, requests=(), cache_hit=True, timing={})
+        http = getattr(self.resolver.lookup, "http", None)
         downloader = self.resolver.fulltext.downloader
+        before = _telemetry(http, downloader)
         http_start, downloader_start = (len(getattr(client, "attempts", ())) for client in (http, downloader))
         try:
             prepared = self._prepare_title(case.ref_raw, meta)
         except (TypeError, ValueError, KeyError, AttributeError, OSError) as error:
             prepared = replace(self._as_prepared(meta), identity_status="lookup_failed",
                                note=f"書目查證失敗（{type(error).__name__}）")
+        timing = {}
+        _record_telemetry(timing, "bibliography", before, http, downloader)
         prepared = replace(prepared, requests=_attempts_since(http, http_start) +
-                           _attempts_since(downloader, downloader_start))
-        self._references[cache_key] = prepared
+                           _attempts_since(downloader, downloader_start), timing=timing)
+        if prepared.identity_state in {"checked", "conflict"}:
+            self._references[cache_key] = prepared
         return prepared
 
     @staticmethod
@@ -86,7 +153,7 @@ class LegacyEvidenceProvider:
 
     def _prepare_title(self, raw: str, meta: ReferenceMetadata) -> PreparedReference:
         reference = self._as_prepared(meta)
-        if meta.doi and not meta.title:
+        if meta.doi:
             code, payload, _ = self.resolver.lookup.http.get(f"{CROSSREF_BASE}/{quote(meta.doi, safe='/')}")
             record = payload.get("message") if isinstance(payload, dict) else None
             if code == 200 and isinstance(record, dict):
@@ -94,10 +161,19 @@ class LegacyEvidenceProvider:
                     return replace(reference, identity_status="identifier_conflict", note="DOI 或文獻類型核對失敗")
                 titles = record.get("title")
                 if isinstance(titles, list) and titles and isinstance(titles[0], str) and titles[0].strip():
-                    return replace(reference, title=titles[0].strip(), identity_status="crossref_doi",
-                                   note="篇名由相同 DOI 的 Crossref 紀錄補入")
-            reference = replace(reference, note=f"Crossref DOI 未取得篇名（HTTP {code}）")
-        if meta.arxiv_id and not reference.title:
+                    official = titles[0].strip()
+                    if meta.title and title_similarity(meta.title, official) < TITLE_MATCH:
+                        return replace(reference, identity_status="title_disagreement",
+                                       note="原書目篇名與 DOI 的 Crossref 正式篇名衝突")
+                    reference = replace(reference, title=meta.title or official, identity_status="crossref_doi",
+                                        note="已核對 Crossref 紀錄的 DOI 與正式篇名",
+                                        title_source="bibliography" if meta.title else "crossref",
+                                        version=fingerprint([meta.doi, official, record.get("issued"),
+                                                             record.get("update-to")]))
+                    return self._arxiv_title(reference) if meta.arxiv_id else reference
+            reference = replace(reference, identity_status="lookup_failed",
+                                note=f"Crossref DOI 未取得可核對的篇名（HTTP {code}）")
+        if meta.arxiv_id:
             return self._arxiv_title(reference)
         if not meta.has_identifier and self.resolver.match_references:
             decision = match_reference(raw, meta, self.resolver.lookup.http)
@@ -105,7 +181,8 @@ class LegacyEvidenceProvider:
                 if meta.title and title_similarity(meta.title, decision.title) < TITLE_MATCH:
                     return replace(reference, identity_status="title_disagreement", note=decision.note)
                 return replace(reference, title=decision.title, doi=decision.doi or reference.doi,
-                               identity_status="crossref_match", note=decision.note)
+                               identity_status="crossref_match", note=decision.note, title_source="crossref",
+                               version=fingerprint([decision.doi, decision.title, meta.publication_year]))
             return replace(reference, identity_status=decision.status.name.lower(), note=decision.note)
         return reference
 
@@ -119,74 +196,143 @@ class LegacyEvidenceProvider:
                 root = fromstring(download.text)
                 for entry in root.findall(f"{atom}entry"):
                     identifier = entry.findtext(f"{atom}id", "").partition("/abs/")[2].strip()
-                    expected = re.sub(r"v\d+$", "", reference.arxiv_id, flags=re.I)
+                    expected = _arxiv_work(reference.arxiv_id)
                     title = " ".join(entry.findtext(f"{atom}title", "").split())
-                    if re.sub(r"v\d+$", "", identifier, flags=re.I).casefold() == expected.casefold() and title:
-                        return replace(reference, title=title, identity_status="arxiv_id",
-                                       note="篇名由相同 arXiv ID 的紀錄補入")
+                    if _arxiv_work(identifier) == expected and title:
+                        if (re.search(r"v\d+$", reference.arxiv_id, re.I) and
+                                identifier.casefold() != reference.arxiv_id.casefold()):
+                            return replace(reference, identity_status="identifier_conflict",
+                                           note="arXiv 回傳的版本與書目指定版本不同")
+                        if reference.title and title_similarity(reference.title, title) < TITLE_MATCH:
+                            return replace(reference, identity_status="title_disagreement",
+                                           note="原書目篇名與 arXiv 紀錄衝突")
+                        return replace(reference, title=reference.title or title, identity_status="arxiv_id",
+                                       title_source=reference.title_source if reference.title else "arxiv",
+                                       arxiv_id=identifier, version=identifier,
+                                       note="已核對 arXiv 紀錄的識別碼及篇名")
             except (ParseError, DefusedXmlException):
-                return replace(reference, note="arXiv 書目紀錄無法解析")
-        return replace(reference, note=f"arXiv ID 未取得篇名（HTTP {download.status}）")
+                return replace(reference, identity_status="lookup_failed", note="arXiv 書目紀錄無法解析")
+        return replace(reference, identity_status="lookup_failed",
+                       note=f"arXiv ID 未取得可核對的篇名（HTTP {download.status}）")
 
-    def _fetch_fulltext(self, meta: ReferenceMetadata, case: CitationCase) -> FullTextResult:
-        key = reference_cache_key(meta) or "raw:" + " ".join(case.ref_raw.split())
+    @staticmethod
+    def _cache_scope(case: CitationCase, reference: PreparedReference) -> tuple[str, bool]:
+        shareable = (reference.identity_state == "checked" and bool(reference.version)
+                     and bool(reference.doi or reference.arxiv_id))
+        binding = [reference.source_identity, reference.version, reference.title, reference.url]
+        return fingerprint(binding if shareable else [*case.key, case.ref_raw, *binding]), shareable
+
+    def _fetch_fulltext(self, meta: ReferenceMetadata, case: CitationCase,
+                        reference: PreparedReference) -> FullTextResult:
+        key, shareable = self._cache_scope(case, reference)
         if key in self._fulltext:
             return replace(self._fulltext[key], attempts=(), cache_hit=True)
+        disk = self.cache.get(key) if shareable and self.cache is not None else None
+        if disk is not None:
+            return disk
         try:
             result = self.resolver.fulltext.fetch(meta)
         except Exception as error:
             result = FullTextResult(status=FullTextStatus.INTERNAL_ERROR,
                                     note=f"取全文時發生錯誤（{type(error).__name__}）")
-        self._fulltext[key] = result
+        if result.ok and len(result.markdown) <= MAX_FULLTEXT_CHARS and not _identifier_conflicts(
+                meta, extract_reference_metadata(result.url)):
+            if len(self._fulltext) >= 4:
+                self._fulltext.pop(next(iter(self._fulltext)))
+            self._fulltext[key] = result
+            if shareable and self.cache is not None:
+                self.cache.put(key, result)
         return result
 
     def retrieve(self, case: CitationCase, reference: PreparedReference) -> EvidenceSnapshot:
         meta = _metadata(reference)
-        full = self._fetch_fulltext(meta, case)
+        downloader = getattr(self.resolver.fulltext, "downloader", None)
+        before = _telemetry(downloader)
+        start = time.monotonic()
+        full = self._fetch_fulltext(meta, case, reference)
+        timing = {"fulltext_fetch_convert_seconds": time.monotonic() - start}
+        _record_telemetry(timing, "fulltext", before, downloader)
         full_status = full.status.name.lower()
         notes = [full.note] if full.note else []
         retrieval_status = "not_attempted"
-        base = dict(fulltext_status=full_status, fulltext_requests=full.attempts)
-        if full.ok:
+        base = dict(fulltext_status=full_status, fulltext_requests=full.attempts,
+                    source_identity=reference.source_identity, source_version=reference.version, timing=timing,
+                    cache_hits={"fulltext": full.cache_hit, "abstract": None})
+        linked = "linked_to_checked_reference" if reference.identity_state == "checked" else "source_unchecked"
+        if full.ok and _identifier_conflicts(meta, extract_reference_metadata(full.url)):
+            return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full.url, identity_status="source_mismatch",
+                                    note="全文來源的識別碼與書目衝突", acquisition="live_fulltext", **base)
+        if full.ok and len(full.markdown) > MAX_FULLTEXT_CHARS:
+            retrieval_status = "fulltext_size_limit"
+            notes.append("全文超出檢索字數上限，嘗試摘要")
+        elif full.ok:
+            start = time.monotonic()
             selected = find_evidence(case.claim_text, full.markdown, source_label=EvidenceBasis.FULL_TEXT.value)
+            timing["passage_retrieval_seconds"] = time.monotonic() - start
             retrieval_status = selected.status.name.lower()
             if selected.note:
                 notes.append(selected.note)
             # Weak hits still reach Q2. A warning string alone is not a source passage.
-            if selected.passages:
+            text = "\n\n".join(p.text for p in selected.passages)
+            if text and len(text) <= MAX_EVIDENCE_CHARS:
                 passages = tuple({"section": p.section, "text": p.text} for p in selected.passages)
                 return EvidenceSnapshot(
-                    EvidenceBasis.FULL_TEXT, "\n\n".join(p.text for p in selected.passages),
+                    EvidenceBasis.FULL_TEXT, text,
                     full.source, full.url, passages, retrieval_status=retrieval_status,
-                    note="；".join(notes), converter=full.converter, **base,
+                    note="；".join(notes), converter=full.converter, identity_status=linked,
+                    acquisition="live_fulltext", **base,
                 )
+            if text:
+                retrieval_status = "passage_size_limit"
+                notes.append("全文選段超出模型輸入字數上限，嘗試摘要")
 
         ref_number = self._slots.setdefault((case.document_id, case.ref_id), len(self._slots) + 1)
         pair = CitationPair(case.pair_id, case.claim_text, case.citation_marker, ref_number, case.ref_raw)
         abstract_status = "lookup_failed"
+        start = time.monotonic()
+        http = getattr(self.resolver.lookup, "http", None)
+        before = _telemetry(http)
         try:
-            abstract = self.resolver.lookup.lookup_with_metadata(pair, meta)
+            lookup = self.resolver.lookup
+            cache_options = {"cache_scope": self._cache_scope(case, reference)[0]} if isinstance(
+                lookup, ReferenceLookupAdapter
+            ) else {}
+            abstract = lookup.lookup_with_metadata(pair, meta, **cache_options)
         except Exception as error:
             notes.append(f"摘要查詢失敗（{type(error).__name__}）")
             abstract = None
+        timing["abstract_fallback_seconds"] = time.monotonic() - start
+        _record_telemetry(timing, "abstract", before, http)
         if abstract is not None:
-            if abstract.ref_number != ref_number:
-                notes.append("摘要回傳的書目識別不符，未採用")
-                abstract_status = "reference_mismatch"
+            if cache_options:
+                base["cache_hits"]["abstract"] = "沿用本次查詢結果" in abstract.source_note
+            if abstract.ref_number != ref_number or (abstract.source_status == SourceStatus.GOT_ABSTRACT and (
+                _identifier_conflicts(meta, ReferenceMetadata(title=abstract.title, doi=abstract.doi))
+                or _identifier_conflicts(meta, extract_reference_metadata(abstract.abstract_url))
+            )):
+                return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=abstract.abstract_url,
+                                        identity_status="reference_mismatch", abstract_status="reference_mismatch",
+                                        note="摘要回傳的書目識別不符，未採用", retrieval_status=retrieval_status,
+                                        abstract_requests=abstract.attempts, acquisition="live_abstract", **base)
             else:
                 abstract_status = SourceStatus(abstract.source_status).name.lower()
                 if abstract.source_note or abstract.error_message:
                     notes.append(abstract.source_note or abstract.error_message)
-                if abstract.source_status == SourceStatus.GOT_ABSTRACT and abstract.abstract.strip():
+                if (abstract.source_status == SourceStatus.GOT_ABSTRACT
+                        and len(abstract.abstract) <= MAX_EVIDENCE_CHARS and abstract.abstract.strip()):
                     return EvidenceSnapshot(
                         EvidenceBasis.ABSTRACT, abstract.abstract, abstract.abstract_source, abstract.abstract_url,
                         ({"section": "Abstract"},), abstract_status=abstract_status,
                         retrieval_status=retrieval_status, note="；".join(notes),
-                        abstract_requests=abstract.attempts, **base,
+                        abstract_requests=abstract.attempts, identity_status=linked, acquisition="live_abstract", **base,
                     )
+                if len(abstract.abstract) > MAX_EVIDENCE_CHARS:
+                    abstract_status = "abstract_size_limit"
+                    notes.append("摘要超出模型輸入字數上限")
         # Preserve title-only as a separately traceable legacy Q2 mode.
         return EvidenceSnapshot(
             EvidenceBasis.TITLE, reference.title, url=reference.url, abstract_status=abstract_status,
             retrieval_status=retrieval_status, note="；".join(notes),
-            abstract_requests=abstract.attempts if abstract is not None else (), **base,
+            abstract_requests=abstract.attempts if abstract is not None else (), acquisition="title_fallback",
+            identity_status=reference.identity_status, **base,
         )

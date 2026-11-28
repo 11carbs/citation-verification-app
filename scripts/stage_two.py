@@ -7,26 +7,26 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import time
 from uuid import uuid4
 
-from src.fulltext_sources import FullTextCache
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE
 from src.schemas import EvidenceBasis
 from src.source_evidence import EvidenceResolver
 from src.stage_two_evaluation import (
-    GOLD_COLUMNS, annotation_rows, evaluate, load_gold, read_results, write_evaluation,
+    GOLD_COLUMNS, annotation_rows, compare_independent, evaluate, load_gold, read_results, write_evaluation,
 )
-from src.stage_two_evidence import LegacyEvidenceProvider
+from src.stage_two_evidence import LegacyEvidenceProvider, StageTwoFullTextCache
 from src.stage_two_inputs import EvidenceSnapshot, PreparedReference, read_inputs, sample_cases
 from src.stage_two_models import (
     ApiResponse, BudgetExhausted, OpenRouterTransport, StageTwoModels, VARIANTS, prompt_manifest,
 )
-from src.stage_two_run import Checkpoint, StageTwoRunner, export_results, make_manifest, write_csv
+from src.stage_two_run import Checkpoint, StageTwoRunner, _write_json, export_results, make_manifest, write_csv
 
 
 class OfflineProvider:
@@ -64,12 +64,29 @@ def simulated_transport(endpoint: str, body: dict) -> ApiResponse:
 
 
 def _run(args: argparse.Namespace) -> int:
-    inputs = sample_cases(read_inputs(args.input), seed=args.seed, documents=args.sample_documents,
+    if args.execution_mode == "independent" and len(args.variants) != 1:
+        raise ValueError("獨立效率量測每次只執行一個 --variants，並使用專屬輸出目錄。")
+    if args.cache_profile == "warm" and not args.fulltext_cache:
+        raise ValueError("熱快取量測需提供已暖好的 --fulltext-cache。")
+    if args.cache_profile == "cold" and args.fulltext_cache:
+        raise ValueError("冷快取量測請省略 --fulltext-cache，避免讀到前次全文。")
+    pins = frozenset(value.lower() for value in args.trusted_evidence_sha256)
+    if any(not re.fullmatch(r"[a-f0-9]{64}", value) for value in pins):
+        raise ValueError("可信固定證據指紋必須是 SHA-256。")
+    inputs = sample_cases(read_inputs(args.input, trusted_evidence=pins), seed=args.seed, documents=args.sample_documents,
                           per_document=args.sample_pairs_per_document)
     variants = tuple(args.variants)
     manifest = make_manifest(inputs, variants, seed=args.seed, documents=args.sample_documents,
                              per_document=args.sample_pairs_per_document, jev_model=args.jev_model,
-                             llm_model=args.llm_model, simulated=args.simulate)
+                             llm_model=args.llm_model, simulated=args.simulate, settings={
+                                 "execution_mode": args.execution_mode, "cache_profile": args.cache_profile,
+                                 "persistent_cache": str(args.fulltext_cache.resolve()) if args.fulltext_cache else "",
+                                 "trusted_evidence_sha256": sorted(pins),
+                                 "reference_credentials_present": {
+                                     "openalex": bool(os.environ.get("OPENALEX_API_KEY")) and not args.simulate,
+                                     "semantic_scholar": bool(os.environ.get("S2_API_KEY")) and not args.simulate,
+                                 },
+                             })
     if args.simulate:
         provider = OfflineProvider()
         transport = simulated_transport
@@ -80,8 +97,8 @@ def _run(args: argparse.Namespace) -> int:
         provider = LegacyEvidenceProvider(EvidenceResolver.from_keys(
             openalex_key=os.environ.get("OPENALEX_API_KEY"), s2_key=os.environ.get("S2_API_KEY"),
             http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, request_source="stage-two-cli"),
-            cache=FullTextCache(args.fulltext_cache),
-        ))
+            cache=None,
+        ), StageTwoFullTextCache(args.fulltext_cache / "stage-two-v2") if args.fulltext_cache else None)
     models = StageTwoModels(transport, jev_model=args.jev_model, llm_model=args.llm_model)
     args.output.mkdir(parents=True, exist_ok=True)
     # One process owns a run, including during API calls. SQLite releases this lock on exit.
@@ -94,15 +111,19 @@ def _run(args: argparse.Namespace) -> int:
             runner = StageTwoRunner(checkpoint, provider, models, retry_api_errors=args.retry_api_errors)
             reason = ""
             start = time.monotonic()
+            previously_saved = checkpoint.saved_steps()
             try:
                 for item in inputs:
                     runner.run_case(item, variants)
+                    reason = getattr(transport, "pause_reason", "")
+                    if reason:
+                        break
             except BudgetExhausted as error:
                 reason = str(error)
             except KeyboardInterrupt:
                 reason = "收到中斷，已保存完成階段。"
             finally:
-                checkpoint.add_session(time.monotonic() - start)
+                checkpoint.add_session(time.monotonic() - start, previously_saved)
                 summary = export_results(args.output, inputs, manifest, checkpoint, paused_reason=reason)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 2 if reason else 0
@@ -132,6 +153,13 @@ def _evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _compare_efficiency(args: argparse.Namespace) -> int:
+    report = compare_independent([read_results(path) for path in args.results])
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(args.output, report)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -146,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--sample-pairs-per-document", type=int)
     run.add_argument("--max-requests", type=int)
     run.add_argument("--fulltext-cache", type=Path)
+    run.add_argument("--execution-mode", choices=("shared", "independent"), default="shared")
+    run.add_argument("--cache-profile", choices=("unspecified", "cold", "warm"), default="unspecified")
+    run.add_argument("--trusted-evidence-sha256", action="append", default=[],
+                     help="核對來源後，固定可信證據檔的 SHA-256；不可作為來源驗證的替代。")
     run.add_argument("--retry-api-errors", action="store_true")
     run.add_argument("--simulate", action="store_true")
     run.set_defaults(handler=_run)
@@ -160,6 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     evaluate_run.add_argument("--include-title-only", action="store_true",
                               help="在全文人工金標比較中納入篇名備援。預設單獨統計。")
     evaluate_run.set_defaults(handler=_evaluate)
+    comparison = sub.add_parser("compare-efficiency", help="比較同一受控資料上的獨立方法量測")
+    comparison.add_argument("--results", type=Path, nargs="+", required=True)
+    comparison.add_argument("--output", type=Path, required=True)
+    comparison.set_defaults(handler=_compare_efficiency)
     prompts = sub.add_parser("prompts", help="輸出實際使用的英文題目與輸出規格")
     prompts.set_defaults(handler=lambda args: print(json.dumps(prompt_manifest(), ensure_ascii=False, indent=2)) or 0)
     args = parser.parse_args(argv)

@@ -175,6 +175,8 @@ class RequestsDownloader:
         self.max_bytes = max_bytes
         self.session = session or requests.Session()
         self.attempts: list[dict] = []
+        self.wait_seconds = 0.0
+        self.retry_attempts = 0
         self._last_call: dict[str, float] = {}
         self._cooldown: dict[str, float] = {}
 
@@ -189,9 +191,13 @@ class RequestsDownloader:
         interval = HOST_MIN_INTERVAL.get(host, self.min_interval)
         error = ""
         for attempt in range(self.retries):
+            if attempt:
+                self.retry_attempts += 1
             wait = interval - (time.monotonic() - self._last_call.get(host, 0.0))
             if wait > 0:
+                started = time.monotonic()
                 time.sleep(wait)
+                self.wait_seconds += time.monotonic() - started
             self._last_call[host] = time.monotonic()
             event = self._trace(url, sent=True)
             try:

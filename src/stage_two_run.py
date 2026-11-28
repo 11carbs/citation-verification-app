@@ -2,21 +2,29 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, replace
 import csv
+from hashlib import sha256
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
+import platform
 import sqlite3
 import time
 
 from src.schemas import EvidenceBasis
-from src.stage_two_inputs import EvidenceSnapshot, InputCase, PreparedReference, canonical, fingerprint
-from src.stage_two_models import VARIANTS, prompt_manifest
+from src.stage_two_inputs import (
+    CONFLICT_STATUSES, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_TITLE_CHARS, SNAPSHOT_VERSION, EvidenceSnapshot, InputCase,
+    PreparedReference, audit_json, canonical, fingerprint, snapshot_binding,
+)
+from src.stage_two_models import BudgetExhausted, VARIANTS, prompt_manifest
 
 
 class Checkpoint:
     def __init__(self, output: Path, manifest: dict) -> None:
+        self.simulated = bool(manifest.get("simulated"))
         self.db = sqlite3.connect(output / "checkpoint.sqlite3")
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS run (id INTEGER PRIMARY KEY CHECK(id=1), spec TEXT NOT NULL)")
@@ -25,13 +33,16 @@ class Checkpoint:
                 "PRIMARY KEY (document, pair, step))",
             )
             self.db.execute("CREATE TABLE IF NOT EXISTS calls (trace TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            self.db.execute("CREATE TABLE IF NOT EXISTS sessions (seconds REAL NOT NULL)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS sessions (seconds REAL NOT NULL, reused_steps INTEGER NOT NULL)")
             row = self.db.execute("SELECT spec FROM run WHERE id=1").fetchone()
             if row is None:
                 self.db.execute("INSERT INTO run VALUES (1, ?)", (canonical(manifest),))
         if row is not None and row[0] != canonical(manifest):
             self.db.close()
-            raise ValueError("此目錄的輸入、抽樣、模型或 Prompt 已不同，請指定新的輸出目錄。")
+            previous = json.loads(row[0])
+            changed = sorted(key for key in previous.keys() | manifest.keys()
+                             if previous.get(key) != manifest.get(key))
+            raise ValueError("批次版本不同，請指定新的輸出目錄。差異欄位：" + "、".join(changed))
 
     def close(self) -> None:
         self.db.close()
@@ -43,6 +54,7 @@ class Checkpoint:
         return json.loads(row[0]) if row else None
 
     def write(self, key: tuple[str, str], step: str, data: dict) -> None:
+        data = audit_json(data)
         model_result = data if step == "q1" else data.get("model_result")
         audit = model_result.get("api") if model_result else None
         with self.db:
@@ -52,9 +64,16 @@ class Checkpoint:
                     "document_id": key[0], "pair_id": key[1], "step": step, **audit,
                 })))
 
-    def add_session(self, seconds: float) -> None:
+    def add_session(self, seconds: float, reused_steps: int = 0) -> None:
         with self.db:
-            self.db.execute("INSERT INTO sessions VALUES (?)", (seconds,))
+            self.db.execute("INSERT INTO sessions VALUES (?, ?)", (seconds, reused_steps))
+
+    def saved_steps(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+
+    def resume_summary(self) -> dict:
+        count, steps = self.db.execute("SELECT COUNT(*), COALESCE(SUM(reused_steps), 0) FROM sessions").fetchone()
+        return {"sessions": count, "steps_present_at_session_start": steps}
 
     def calls(self) -> list[dict]:
         return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM calls ORDER BY rowid")]
@@ -63,15 +82,39 @@ class Checkpoint:
         return self.db.execute("SELECT COALESCE(SUM(seconds), 0) FROM sessions").fetchone()[0]
 
 
+def _runtime() -> dict:
+    root = Path(__file__).resolve().parents[1]
+    paths = [*root.joinpath("src").glob("*.py"), root / "scripts" / "stage_two.py"]
+    dependencies = {}
+    for name in ("requests", "urllib3", "defusedxml", "docling", "trafilatura", "PyMuPDF"):
+        try:
+            dependencies[name] = version(name)
+        except PackageNotFoundError:
+            dependencies[name] = None
+    return {
+        "code_fingerprint": fingerprint({path.relative_to(root).as_posix():
+                                         sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                                         for path in sorted(paths)}),
+        "python": platform.python_version(), "platform": platform.system(), "dependencies": dependencies,
+        "sqlite": sqlite3.sqlite_version,
+    }
+
+
 def make_manifest(inputs: list[InputCase], variants: tuple[str, ...], *,
                   seed: int, documents: int | None, per_document: int | None,
-                  jev_model: str, llm_model: str, simulated: bool) -> dict:
+                  jev_model: str, llm_model: str, simulated: bool, settings: dict | None = None) -> dict:
     if not inputs or not variants or len(set(variants)) != len(variants) or any(v not in VARIANTS for v in variants):
         raise ValueError("請提供有效輸入與不重複的實驗版本。")
     return {
-        "schema_version": "stage-two-run.v1",
+        "schema_version": "stage-two-run.v2",
+        "runtime": _runtime(),
+        "settings": settings or {},
+        "evidence_rules": {"snapshot_version": SNAPSHOT_VERSION, "pipeline": "title-fulltext-passages-abstract",
+                           "limits_chars": {"model_evidence": MAX_EVIDENCE_CHARS, "claim": MAX_CLAIM_CHARS,
+                                            "title": MAX_TITLE_CHARS}},
         "inputs_fingerprint": fingerprint([asdict(item) for item in inputs]),
         "prompts_fingerprint": fingerprint(prompt_manifest()),
+        "prompt_versions": {name: fingerprint(prompt) for name, prompt in prompt_manifest().items()},
         "variants": list(variants), "seed": seed, "sample_documents": documents, "sample_pairs_per_document": per_document,
         "models": {"jev": jev_model, "llm": llm_model}, "simulated": simulated,
         "sample": [{"document_id": item.case.document_id, "pair_id": item.case.pair_id,
@@ -86,6 +129,19 @@ class StageTwoRunner:
         self.models = models
         self.retry_api_errors = retry_api_errors
 
+    @staticmethod
+    def _call(method, *args) -> dict:
+        start = time.monotonic()
+        try:
+            result = method(*args)
+        except BudgetExhausted:
+            raise
+        except Exception as error:
+            result = {"status": "api_error", "error": f"判斷介面回應異常（{type(error).__name__}）"}
+        if not isinstance(result, dict) or result.get("status") not in {"completed", "api_error"}:
+            result = {"status": "api_error", "error": "判斷介面回應結構不符"}
+        return {**result, "stage_seconds": time.monotonic() - start}
+
     def run_case(self, item: InputCase, variants: tuple[str, ...]) -> None:
         case = item.case
         pending = []
@@ -99,20 +155,44 @@ class StageTwoRunner:
             for variant in pending:
                 self._record(item, variant, status="review_required", error=case.error_message)
             return
+        if len(case.claim_text) > MAX_CLAIM_CHARS:
+            for variant in pending:
+                self._record(item, variant, status="input_limit", error="原始引用句超過可驗證字數上限")
+            return
 
         reference = self._reference(item)
+        if reference.identity_state == "conflict":
+            for variant in pending:
+                self._record(item, variant, reference, status="identity_conflict",
+                             error=reference.note or "文獻身分有衝突，需人工核對")
+            return
+        if item.evidence is not None and not item.admitted_snapshot and not self.checkpoint.simulated:
+            for variant in pending:
+                self._record(item, variant, reference, evidence=item.evidence, status="snapshot_unverified",
+                             error="固定證據未經核對或未提供可信檔案指紋，僅可離線模擬")
+            return
         if not reference.title:
             for variant in pending:
                 self._record(item, variant, reference, status="missing_title",
                              error=reference.note or "查無可用篇名")
+            return
+        if len(reference.title) > MAX_TITLE_CHARS:
+            for variant in pending:
+                self._record(item, variant, reference, status="input_limit", error="篇名超過可驗證字數上限")
             return
 
         jev_variants = [variant for variant in pending if variant.startswith("jev-")]
         if jev_variants:
             self._run_jev(item, reference, jev_variants)
         if "llm-direct" in pending:
-            result = self.models.llm(case.claim_text, reference.title)
-            self._record(item, "llm-direct", reference, model_result=result)
+            fetched = self.checkpoint.read(case.key, "evidence") or {}
+            evidence = fetched.get("evidence") or {}
+            if evidence.get("identity_status") in CONFLICT_STATUSES:
+                self._record(item, "llm-direct", reference, status="identity_conflict",
+                             error=evidence.get("note") or "證據來源有衝突，需人工核對")
+            else:
+                result = self._call(self.models.llm, case.claim_text, reference.title)
+                self._record(item, "llm-direct", reference, model_result=result)
 
     def _reference(self, item: InputCase) -> PreparedReference:
         decision = self.checkpoint.read(item.case.key, "reference")
@@ -126,6 +206,7 @@ class StageTwoRunner:
                                           note=f"書目準備失敗（{type(error).__name__}）")
         self.checkpoint.write(item.case.key, "reference", {
             "reference": asdict(reference), "elapsed_seconds": time.monotonic() - started,
+            "input_kind": "fixed" if item.reference else "provider",
         })
         return reference
 
@@ -139,10 +220,21 @@ class StageTwoRunner:
         except Exception as error:
             evidence = EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, fulltext_status="internal_error",
                                         note=f"取證模組未能交回證據（{type(error).__name__}）")
-        if evidence.basis == EvidenceBasis.UNAVAILABLE and evidence.fulltext_status != "internal_error":
+        if (evidence.identity_status in CONFLICT_STATUSES
+                or evidence.source_identity and evidence.source_identity != reference.source_identity
+                or evidence.source_version and reference.version and evidence.source_version != reference.version):
+            evidence = replace(evidence, basis=EvidenceBasis.UNAVAILABLE, text="", locations=(),
+                               identity_status="source_mismatch",
+                               note=evidence.note or "證據身分或版本與已準備書目不符")
+        elif len(evidence.text) > MAX_EVIDENCE_CHARS:
+            evidence = replace(evidence, basis=EvidenceBasis.UNAVAILABLE, text="", locations=(),
+                               fulltext_status="internal_error", note="證據超出模型輸入字數上限")
+        elif evidence.basis == EvidenceBasis.UNAVAILABLE and evidence.fulltext_status != "internal_error":
             evidence = replace(evidence, basis=EvidenceBasis.TITLE, text=reference.title, url=reference.url)
         self.checkpoint.write(item.case.key, "evidence", {
             "evidence": asdict(evidence), "elapsed_seconds": time.monotonic() - started,
+            "binding": snapshot_binding(item.case, reference, evidence),
+            "input_kind": "fixed" if item.evidence else "provider",
         })
         return evidence
 
@@ -150,7 +242,7 @@ class StageTwoRunner:
         case = item.case
         q1 = self.checkpoint.read(case.key, "q1")
         if q1 is None or (self.retry_api_errors and q1["status"] == "api_error"):
-            q1 = self.models.q1(case.claim_text, reference.title)
+            q1 = self._call(self.models.q1, case.claim_text, reference.title)
             self.checkpoint.write(case.key, "q1", q1)
         if q1["status"] != "completed":
             for variant in variants:
@@ -163,6 +255,8 @@ class StageTwoRunner:
         evidence = self._evidence(item, reference)
         if evidence.basis == EvidenceBasis.UNAVAILABLE:
             status = "retrieval_error" if evidence.fulltext_status == "internal_error" else "unverifiable"
+            if evidence.identity_status in CONFLICT_STATUSES:
+                status = "identity_conflict"
             for variant in variants:
                 self._record(item, variant, reference, q1=q1, evidence=evidence, status=status, error=evidence.note)
             return
@@ -172,13 +266,14 @@ class StageTwoRunner:
             cached = self.checkpoint.read(case.key, "title_fallback")
             result = cached["model_result"] if cached else None
             if result is None or (self.retry_api_errors and result["status"] == "api_error"):
-                result = self.models.q2("jev-v1", case.claim_text, reference.title, evidence.basis, evidence.text)
+                result = self._call(self.models.q2, "jev-v1", case.claim_text, reference.title,
+                                    evidence.basis, evidence.text)
                 self.checkpoint.write(case.key, "title_fallback", {"model_result": result})
             for variant in variants:
                 self._record(item, variant, reference, q1=q1, evidence=evidence, model_result=result)
             return
         for variant in variants:
-            result = self.models.q2(variant, case.claim_text, reference.title, evidence.basis, evidence.text)
+            result = self._call(self.models.q2, variant, case.claim_text, reference.title, evidence.basis, evidence.text)
             self._record(item, variant, reference, q1=q1, evidence=evidence, model_result=result)
 
     def _record(self, item: InputCase, variant: str, reference: PreparedReference | None = None,
@@ -189,13 +284,15 @@ class StageTwoRunner:
         if model_result is not None:
             status, label = model_result["status"], model_result.get("label")
             error = model_result.get("error", "")
-            if evidence and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}:
-                evidence_id = fingerprint(model_result["input"])
+            if (evidence and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
+                    and model_result.get("input", {}).get("evidence") == evidence.text):
+                evidence_id = fingerprint([model_result["input"], snapshot_binding(case, reference, evidence)])
             elif evidence and evidence.basis == EvidenceBasis.TITLE and status == "completed":
                 status = "title_only"
         self.checkpoint.write(case.key, variant, {
             "case": asdict(case), "variant": variant, "status": status, "label": label, "error": error,
-            "reference": asdict(reference) if reference else None,
+            "reference": {**asdict(reference), "identity_state": reference.identity_state,
+                          "source_identity": reference.source_identity} if reference else None,
             "evidence": asdict(evidence) if evidence else None, "evidence_id": evidence_id,
             "decision_basis": evidence.basis if evidence else (
                 EvidenceBasis.TITLE if status == "q1_stopped" or variant == "llm-direct" and model_result else None
@@ -217,6 +314,75 @@ def cost_summary(calls: list[dict]) -> dict:
             call.get("cost_basis") not in {"api_reported", "simulated"}
             or len(call.get("attempts", ())) > 1 for call in calls
         ),
+    }
+
+
+def efficiency_summary(manifest: dict, stages: list[dict], calls: list[dict], active: float,
+                       checkpoint_summary: dict) -> dict:
+    settings = manifest["settings"]
+    mode = settings.get("execution_mode", "shared")
+    scope = {}
+    fixed = sum((stage.get("evidence") or {}).get("input_kind") == "fixed" for stage in stages)
+    seconds = Counter()
+    observed = Counter()
+    hits = Counter()
+    source_retries = Counter()
+    for stage in stages:
+        reference, source = (stage[name] or {} for name in ("reference", "evidence"))
+        if reference.get("input_kind") == "provider":
+            seconds["bibliography_title_seconds"] += reference["elapsed_seconds"]
+            observed["bibliography_title_seconds"] += 1
+            hits["bibliography"] += int(reference["reference"].get("cache_hit", False))
+            for name, value in (reference["reference"].get("timing") or {}).items():
+                if name.endswith("_retry_attempts"):
+                    source_retries[name] += value
+                else:
+                    seconds[name] += value
+        if source.get("input_kind") == "provider":
+            evidence = source["evidence"]
+            seconds["evidence_pipeline_seconds"] += source["elapsed_seconds"]
+            for name, elapsed in (evidence.get("timing") or {}).items():
+                if name.endswith("_retry_attempts"):
+                    source_retries[name] += elapsed
+                else:
+                    seconds[name] += elapsed
+                    observed[name] += 1
+            for name, hit in (evidence.get("cache_hits") or {}).items():
+                if hit is not None:
+                    hits[name] += int(hit)
+    api_seconds = Counter()
+    waited = Counter()
+    for call in calls:
+        api_seconds[call["step"]] += call.get("elapsed_seconds", 0)
+        waited[call["step"]] += call.get("wait_seconds", 0)
+    for variant in manifest["variants"]:
+        steps = {variant} if variant == "llm-direct" else {variant, "q1", "title_fallback"}
+        bibliographic = seconds["bibliography_title_seconds"]
+        evidence_seconds = 0.0 if variant == "llm-direct" else seconds["evidence_pipeline_seconds"]
+        model_seconds = sum(api_seconds[step] for step in steps)
+        scope[variant] = {
+            "measurement": "independent_measured" if mode == "independent" else "shared_stage_estimate",
+            "independent_wall_seconds": active if mode == "independent" else None,
+            "attributed_phase_seconds": bibliographic + evidence_seconds + model_seconds,
+            "bibliography_title_seconds": bibliographic, "evidence_pipeline_seconds": evidence_seconds,
+            "q1_seconds": api_seconds["q1"] if variant != "llm-direct" else None,
+            "q2_seconds": api_seconds[variant] + api_seconds["title_fallback"] if variant != "llm-direct" else None,
+            "llm_seconds": api_seconds[variant] if variant == "llm-direct" else None,
+            "model_wait_seconds_included": sum(waited[step] for step in steps),
+            "attributed_api_cost": cost_summary([call for call in calls if call["step"] in steps]),
+        }
+    return {
+        "execution_mode": mode, "cache_profile_requested": settings.get("cache_profile", "unspecified"),
+        "resumed": checkpoint_summary["steps_present_at_session_start"] > 0,
+        "checkpoint": checkpoint_summary, "simulated": manifest["simulated"], "fixed_evidence_cases": fixed,
+        "actual_batch_wall_seconds": active, "actual_batch_api_cost": cost_summary(calls),
+        "observed_source_stage_counts": dict(observed), "source_stage_seconds": dict(seconds),
+        "source_retry_attempts": dict(source_retries),
+        "source_wait_seconds_included": {name: value for name, value in seconds.items()
+                                         if name.endswith("_wait_seconds")},
+        "source_cache_hits": dict(hits),
+        "model_and_retry_seconds": dict(api_seconds), "model_wait_seconds_included": dict(waited),
+        "methods": scope,
     }
 
 
@@ -244,7 +410,8 @@ _CSV_COLUMNS = (
     "q1_confidence", "q1_request_id", "basis", "evidence_id", "evidence_sent", "evidence_locations",
     "evidence_source", "evidence_url", "fulltext_status", "abstract_status", "retrieval_status", "evidence_note",
     "model", "prompt_version", "request_id", "raw_response", "elapsed_seconds", "usage", "cost_usd", "cost_basis",
-    "error",
+    "identity_state", "source_identity", "reference_version", "title_source",
+    "snapshot_identity_status", "snapshot_acquisition", "error",
 )
 
 
@@ -255,8 +422,10 @@ def _csv_row(record: dict) -> dict:
     reference, q1, evidence, result = (record.get(name) or {} for name in (
         "reference", "q1", "evidence", "model_result",
     ))
-    for name in ("title", "doi", "url", "identity_status"):
+    for name in ("title", "doi", "url", "identity_status", "identity_state", "source_identity", "title_source"):
         output[name] = reference.get(name)
+    output.update(reference_version=reference.get("version"), snapshot_identity_status=evidence.get("identity_status"),
+                  snapshot_acquisition=evidence.get("acquisition"))
     for name in ("basis", "fulltext_status", "abstract_status", "retrieval_status"):
         output[name] = evidence.get(name)
     for name in ("native_label", "classification_scheme", "raw_score", "score", "confidence", "prompt_version"):
@@ -286,27 +455,30 @@ def export_results(output: Path, inputs: list[InputCase], manifest: dict, checkp
         reference = checkpoint.read(key, "reference")
         evidence = checkpoint.read(key, "evidence")
         if reference and evidence:
-            fixed.append({"case": asdict(item.case), "reference": reference["reference"], "evidence": evidence["evidence"]})
+            fixed.append({"case": asdict(item.case), "reference": reference["reference"],
+                          "evidence": evidence["evidence"], "binding": evidence["binding"]})
         elif item.case.match_status != "matched":
             fixed.append({"case": asdict(item.case)})
         stages.append({
             "document_id": key[0], "pair_id": key[1], "reference": reference, "evidence": evidence,
-            "q1": checkpoint.read(key, "q1"),
+            "q1": checkpoint.read(key, "q1"), "title_fallback": checkpoint.read(key, "title_fallback"),
         })
         for variant in manifest["variants"]:
             record = checkpoint.read(key, variant)
             if record is not None:
                 results.append(record)
     calls = checkpoint.calls()
+    active = checkpoint.active_seconds()
     summary = {
         "expected_results": len(inputs) * len(manifest["variants"]), "saved_results": len(results),
-        "active_seconds": checkpoint.active_seconds(), "api": cost_summary(calls), "paused_reason": paused_reason,
+        "active_seconds": active, "api": cost_summary(calls), "paused_reason": paused_reason,
+        "efficiency": efficiency_summary(manifest, stages, calls, active, checkpoint.resume_summary()),
     }
     _write_json(output / "results.json", {
         "schema_version": "stage-two-results.v1", "manifest": manifest, "summary": summary,
         "cases": [asdict(item.case) for item in inputs], "stages": stages, "results": results, "api_calls": calls,
     })
-    _write_json(output / "evidence.json", {"schema_version": "stage-two-evidence.v1", "cases": fixed})
+    _write_json(output / "evidence.json", {"schema_version": SNAPSHOT_VERSION, "cases": fixed})
     _write_json(output / "prompts.json", prompt_manifest())
     write_csv(output / "results.csv", _CSV_COLUMNS, (_csv_row(record) for record in results))
     return summary

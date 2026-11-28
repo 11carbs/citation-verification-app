@@ -19,9 +19,11 @@ from src.jev_adapter import (
 )
 from src.method_b import CHAT_URL, DEFAULT_METHOD_B_MODEL
 from src.schemas import EvidenceBasis, support_band
+from src.stage_two_inputs import audit_json
 
 
 VARIANTS = ("jev-v1", "jev-v2", "jev-v3", "llm-direct")
+MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024
 COMMON_LABELS = ("supported", "uncertain", "unsupported")
 FOUR_TO_COMMON = {
     "fully_supported": "supported",
@@ -109,7 +111,9 @@ class ApiResponse:
 def _retry_seconds(header: str, attempt: int) -> float:
     if header:
         try:
-            return max(0.0, float(header))
+            seconds = float(header)
+            if math.isfinite(seconds):
+                return max(0.0, seconds)
         except ValueError:
             try:
                 deadline = parsedate_to_datetime(header)
@@ -134,6 +138,10 @@ class OpenRouterTransport:
         self._next_call = 0.0
         self._blocked = ""
 
+    @property
+    def pause_reason(self) -> str:
+        return self._blocked
+
     def __call__(self, endpoint: str, body: dict) -> ApiResponse:
         if self._blocked:
             raise BudgetExhausted(self._blocked)
@@ -145,8 +153,10 @@ class OpenRouterTransport:
         error = ""
         for attempt in range(self.retries + 1):
             delay = self._next_call - time.monotonic()
+            waiting = time.monotonic()
             if delay > 0:
                 time.sleep(delay)
+            waited = time.monotonic() - waiting if delay > 0 else 0.0
             if self.remaining is not None:
                 self.remaining -= 1
             request = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -156,10 +166,14 @@ class OpenRouterTransport:
             self._next_call = sent_at + self.min_interval
             retry_delay = None
             status = None
+            payload = {}
             try:
                 with urlopen(request, timeout=40) as response:
                     status = getattr(response, "status", 200)
-                    payload = json.load(response)
+                    document = response.read(MAX_API_RESPONSE_BYTES + 1)
+                    if len(document) > MAX_API_RESPONSE_BYTES:
+                        raise ValueError("Response size limit")
+                    payload = json.loads(document)
                 if not isinstance(payload, dict):
                     payload = {}
                     raise ValueError("Not an object")
@@ -173,16 +187,19 @@ class OpenRouterTransport:
             except (OSError, HTTPException):
                 # No automatic replay of a billable call when no HTTP status is known.
                 error = "OpenRouter 連線失敗或逾時，請求結果不明"
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 payload = {}
                 error = "OpenRouter 回應無法解析"
-            attempts.append({"http_status": status, "elapsed_seconds": time.monotonic() - sent_at, "error": error})
+            attempts.append({"http_status": status, "elapsed_seconds": time.monotonic() - sent_at,
+                             "wait_seconds": waited, "retry_after_seconds": retry_delay, "error": error})
             if status in {401, 402}:
                 self._blocked = f"OpenRouter HTTP {status}，批次已暫停。"
             if retry_delay is not None and retry_delay > self.retry_wait_limit:
                 self._blocked = "服務要求的等待時間超過本次重試預算，批次已暫停。"
             elif retry_delay is not None:
                 self._next_call = max(self._next_call, time.monotonic() + retry_delay)
+            if status == 429 and (attempt == self.retries or self.remaining == 0) and not self._blocked:
+                self._blocked = "OpenRouter 在本次重試預算內仍回傳 429，批次已保存並暫停。"
             if (retry_delay is None or retry_delay > self.retry_wait_limit
                     or attempt == self.retries or self.remaining == 0):
                 break
@@ -194,7 +211,9 @@ class OpenRouterTransport:
             "trace_id": uuid4().hex, "requested_model": body["model"],
             "model": payload.get("model") or body["model"], "request_id": payload.get("id", ""),
             "elapsed_seconds": time.monotonic() - start, "attempts": attempts,
-            "usage": usage, "cost_usd": cost, "cost_basis": "api_reported" if cost is not None else "unavailable",
+            "wait_seconds": sum(event["wait_seconds"] for event in attempts),
+            "usage": audit_json(usage), "cost_usd": cost,
+            "cost_basis": "api_reported" if cost is not None else "unavailable",
         }, error)
 
 
@@ -203,7 +222,7 @@ def _classification(band) -> str:
 
 
 def _answer(response: ApiResponse, question: str, expected: str) -> dict:
-    answers = response.payload.get("answers")
+    answers = response.payload.get("answers") if isinstance(response.payload, dict) else None
     answer = answers.get(question) if isinstance(answers, dict) else None
     if not isinstance(answer, dict) or answer.get("type") != expected:
         raise DecisionError("Jev 回應缺少預期題型的答案。")
@@ -230,7 +249,7 @@ class StageTwoModels:
             return {**result, "status": "api_error", "error": response.error}
         try:
             answer = _answer(response, "title_relevance", "choice")
-            result["raw_response"] = answer
+            result["raw_response"] = audit_json(answer)
             parsed = _read_title_decision(Decision(answer, response.audit["model"], response.audit["request_id"]))
         except DecisionError as error:
             return {**result, "status": "api_error", "error": str(error)}
@@ -253,7 +272,7 @@ class StageTwoModels:
             return {**result, "status": "api_error", "error": response.error}
         try:
             answer = _answer(response, "citation_support", question["type"])
-            result["raw_response"] = answer
+            result["raw_response"] = audit_json(answer)
             if question["type"] == "noul":
                 raw_score = _probability(answer.get("noul"))
                 score = min(0.99, max(0.10, raw_score))
@@ -302,7 +321,7 @@ class StageTwoModels:
             label = decoded["classification"]
             if set(decoded) != {"classification"} or label not in COMMON_LABELS:
                 raise ValueError("Unexpected classification")
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
             return {**result, "status": "api_error", "error": "方法 B 回覆格式不符或未完成"}
         return {**result, "status": "completed", "classification_scheme": "three_choices",
                 "native_label": label, "label": label}
