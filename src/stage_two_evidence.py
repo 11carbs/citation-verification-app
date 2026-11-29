@@ -301,7 +301,7 @@ class LegacyEvidenceProvider:
                     EvidenceBasis.FULL_TEXT, text,
                     full.source, full_url, passages, retrieval_status=retrieval_status,
                     note="；".join(notes), converter=full.converter, identity_status=counted_as,
-                    acquisition="live_fulltext", **base,
+                    acquisition="manual_upload" if full.source == "manual_upload" else "live_fulltext", **base,
                 )
             if text:
                 retrieval_status = "passage_size_limit"
