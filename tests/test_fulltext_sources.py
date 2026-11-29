@@ -4,12 +4,14 @@
 是三件不同的事，混成一種會讓評估把「證據沒拿到」算成「判斷錯」。
 """
 
+import json
 from pathlib import Path
 
 import pytest
 
 from src.fulltext_sources import (
     ARXIV_API,
+    LANDING_PAGE_MAX_CHARS,
     Download,
     FullTextCache,
     FullTextFetcher,
@@ -856,6 +858,170 @@ def test_a_blocked_page_is_not_accepted_as_full_text():
     assert result.status is FullTextStatus.TOO_SHORT
     assert result.ok is False
     assert "短到不像全文" in result.note
+
+
+ABSTRACT_SENTENCE = (
+    "Reasoning is the crux of intellectual thinking and the benchmark covers "
+    "full-stack reasoning over scientific articles. "
+)
+LANDING_PAGE_HTML = (
+    "<html><body><article><h1>QASA: Advanced Question Answering on Scientific "
+    "Articles</h1><p><em>Proceedings of the 40th International Conference on Machine "
+    "Learning</em>, PMLR 202:19036-19052, 2023.</p><h2>Abstract</h2><p>"
+    + ABSTRACT_SENTENCE * 12 + "</p></article></body></html>"
+)
+
+
+def test_landing_page_with_only_an_abstract_is_not_full_text() -> None:
+    """著陸頁（標題＋摘要）有一兩千字，過得了 1000 字門檻，不可以當成全文。
+
+    放行的話來源欄寫「拿到全文」，判斷端卻只有摘要；主張寫在內文而不在摘要時
+    就會變成假的「不支持」。
+    """
+
+    locations = [{"is_oa": True, "landing_page_url": "https://proceedings.example/paper.html"}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        "https://proceedings.example/paper.html": page(LANDING_PAGE_HTML),
+    })
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(doi="10.1/x", title="t"))
+
+    assert result.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+    assert result.ok is False            # 它不是全文
+    assert "著陸頁" in result.note
+    # 內容要留著：取證層會把它當摘要證據用（見 test_source_evidence.py）
+    assert len(result.markdown) > 1000
+
+
+def test_a_short_paper_with_sections_still_counts_as_full_text() -> None:
+    """短論文照樣有章節與參考文獻，不可以被著陸頁那條規則擋掉。"""
+
+    body = ("<html><body><article><h1>A short paper</h1><h2>Abstract</h2><p>"
+            + "We check citations against their sources. " * 10
+            + "</p><h2>Introduction</h2><p>"
+            + "We study citation checking in a small corpus. " * 20
+            + "</p><h2>Conclusion</h2><p>It works.</p>"
+            + "<h2>References</h2><p>[1] A. Author, 2020.</p></article></body></html>")
+    locations = [{"is_oa": True, "landing_page_url": "https://example.org/short.html"}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        "https://example.org/short.html": page(body),
+    })
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(doi="10.1/x", title="t"))
+
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+    assert 1000 < len(result.markdown) < 3000
+
+
+def test_a_long_paper_without_a_reference_list_is_still_full_text() -> None:
+    """3000 字上限是這條規則唯一的保險，要有測試釘住。
+
+    實測專案自己的 33 筆全文快取，有 10 筆抓不到參考文獻段（trafilatura 會把
+    ACL Anthology 的 reference list 整段去掉），其中 2 筆還帶 Abstract 標題——
+    它們只因為超過這個長度才沒被誤判成著陸頁。把上限調高就會開始誤殺真全文。
+    """
+
+    body = ("<html><body><article><h1>A real paper</h1><h2>Abstract</h2><p>"
+            + "We verify citations against their cited sources. " * 100
+            + "</p></article></body></html>")
+    locations = [{"is_oa": True, "landing_page_url": "https://example.org/long.html"}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        "https://example.org/long.html": page(body),
+    })
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(doi="10.1/x", title="t"))
+
+    assert len(result.markdown) > LANDING_PAGE_MAX_CHARS
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+
+
+def test_a_sentence_starting_with_references_is_not_a_reference_section() -> None:
+    """「References to earlier work…」這種句子開頭不可以算參考文獻段。
+
+    算的話整條著陸頁判斷會被無聲關掉，假成功又回來了。
+    """
+
+    body = ("<html><body><article><h1>Landing</h1><h2>Abstract</h2><p>"
+            + "References to earlier work are plentiful in this area. " * 20
+            + "</p></article></body></html>")
+    locations = [{"is_oa": True, "landing_page_url": "https://example.org/x.html"}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        "https://example.org/x.html": page(body),
+    })
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(doi="10.1/x", title="t"))
+
+    assert result.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+
+
+def test_a_short_pdf_or_upload_is_not_blamed_on_a_publisher_landing_page() -> None:
+    """兩頁的 workshop paper、poster、使用者抄下來的一段，都不是出版社的著陸頁。
+
+    note 是第三人唯一能分辨真因的東西，歸錯因比不寫更糟，所以這條規則只對
+    HTML 那兩個轉檔器成立。
+    """
+
+    short_paper = ("# Workshop paper\n\n## Abstract\n\n"
+                   + "A two-page note on citation checking. " * 40)
+    result = FullTextFetcher(downloader=FakeDownloader({})).fetch_upload(
+        "poster.md", short_paper.encode("utf-8"))
+
+    assert 1000 < len(result.markdown) < LANDING_PAGE_MAX_CHARS
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+    assert "著陸頁" not in result.note
+
+
+def test_the_landing_page_rule_does_not_override_an_explicit_min_chars_zero() -> None:
+    """明寫 min_chars=0 是放行開關，新規則不可以蓋掉它。
+
+    要用 HTML 上傳才測得到：``.md`` 走 passthrough，本來就不在這條規則的範圍內，
+    那樣寫的話把 ``min_chars > 0`` 這個條件拿掉也不會有測試變紅。
+    """
+
+    page_html = (b"<html><body><article><h1>Copied page</h1><h2>Abstract</h2>"
+                 b"<p>Only a couple of lines copied by hand.</p></article></body></html>")
+    result = FullTextFetcher(downloader=FakeDownloader({})).fetch_upload(
+        "page.html", page_html, min_chars=0)
+
+    assert result.converter in ("trafilatura", "builtin_html")
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+
+
+def test_a_cache_file_from_an_older_rule_set_is_refetched(tmp_path: Path) -> None:
+    """快取存的是結論。判斷規則改過就要讓舊檔失效，否則同一筆 ref 會因為
+    有沒有快取而得到不同的來源狀態（著陸頁當初被存成「拿到全文」）。
+    """
+
+    cache = FullTextCache(tmp_path)
+    meta = ReferenceMetadata(doi="10.1/x", title="t")
+    stale = {"key": "doi:10.1/x", "status": FullTextStatus.GOT_FULL_TEXT.value,
+             "markdown": "# Landing\n\n## Abstract\n\n" + "short. " * 100,
+             "source": "oa_html", "url": "https://example.org/x", "converter": "trafilatura",
+             "note": ""}   # 沒有 schema 欄位，就是舊規則存的
+    cache._path("doi:10.1/x").parent.mkdir(parents=True, exist_ok=True)
+    cache._path("doi:10.1/x").write_text(json.dumps(stale, ensure_ascii=False), encoding="utf-8")
+
+    assert cache.get("doi:10.1/x") is None
+
+    locations = [{"is_oa": True, "landing_page_url": "https://europepmc.org/articles/PMC1"}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC1/fullTextXML":
+            page(JATS_XML, "application/xml"),
+    })
+    fresh = FullTextFetcher(downloader=downloader, cache=cache).fetch(meta)
+
+    assert fresh.status is FullTextStatus.GOT_FULL_TEXT
+    assert fresh.cache_hit is False
+    assert cache.get("doi:10.1/x") is not None   # 這次存的帶版本，下次讀得回來
 
 
 def test_a_short_manual_upload_is_refused_like_any_other_short_page():
