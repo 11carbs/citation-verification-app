@@ -642,3 +642,30 @@ def test_detected_pdf_table_rows_are_not_merged_into_a_claim():
         "test", "paper.pdf", "pdf", "", blocks, (), "test"))
     assert [pair.claim_text for pair in result.pairs] == ["A prose finding [1]."]
     assert any(issue.code == "TABLE_BLOCKS_EXCLUDED" for issue in result.issues)
+
+
+def test_layout_bibliography_multi_author_and_year_suffix_pair_separately():
+    blocks = (
+        DocumentBlock("body", "Earlier models (Brown et al., 2020; Touvron et al., 2023) "
+                      "had short contexts. The metric (Zhang et al., 2020b) was used.",
+                      "page:1/block:1", 1, (70, 100, 280, 170)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("brown", "Tom B. Brown, Benjamin Mann, Nick Ryder, and Melanie Subbiah. "
+                      "2020. Language models are few-shot learners.",
+                      "page:2/block:2", 2, (70, 80, 280, 115)),
+        DocumentBlock("touvron", "Hugo Touvron, Thibaut Lavril, and Gautier Izacard. "
+                      "2023. LLaMA: Open and efficient foundation language models.",
+                      "page:2/block:3", 2, (70, 130, 280, 165)),
+        DocumentBlock("zhang", "Tianyi Zhang, Varsha Kishore, and Felix Wu. 2020b. "
+                      "BERTScore. In ICLR 2020, April 2020.",
+                      "page:2/block:4", 2, (70, 180, 280, 215)),
+        DocumentBlock("indent", "OpenReview.net.", "page:2/block:5", 2,
+                      (85, 218, 280, 232)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [(pair.reference.ref_id if pair.reference else None)
+            for pair in result.pairs] == ["ref_a_001", "ref_a_002", "ref_a_003"]
+    assert result.references[0].authors[0] == "Brown"
+    assert result.references[2].year == "2020b"

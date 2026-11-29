@@ -396,12 +396,25 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
             if any(line.page is not None for line in current):
                 raw = _repair_pdf_reference_url_gaps(raw)
             entry_year = year
+            entry_authors = authors
+            entry_acl = acl or layout
             if layout:
                 bibliography = re.split(r"\b(?:URL|doi:)\s+", raw, maxsplit=1, flags=re.I)[0]
-                years = re.findall(r"(?<!\d)(?:19|20)\d{2}[a-z]?(?!\d)", bibliography)
-                entry_year = years[-1] if years else ""
-            entries.append(_reference(raw, current_id, _locations(current), authors, entry_year,
-                                      acl or layout))
+                author_year = re.match(
+                    r"^(?P<authors>.{2,1500}?)\.\s+"
+                    r"(?P<year>(?:19|20)\d{2}[a-z]?)\.\s+", bibliography,
+                )
+                if author_year:
+                    entry_authors = author_year["authors"]
+                    entry_year = author_year["year"]
+                    entry_acl = True
+                else:
+                    years = re.findall(
+                        r"(?<![\d:/.])(?:19|20)\d{2}[a-z]?(?!\d)", bibliography,
+                    )
+                    entry_year = years[-1] if years else ""
+            entries.append(_reference(raw, current_id, _locations(current), entry_authors,
+                                      entry_year, entry_acl))
 
     for index, line in enumerate(lines):
         text = line.text.strip()
