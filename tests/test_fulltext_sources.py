@@ -15,6 +15,7 @@ from src.fulltext_sources import (
     Download,
     FullTextCache,
     FullTextFetcher,
+    FullTextResult,
     FullTextStatus,
     html_to_markdown,
     jats_to_markdown,
@@ -917,6 +918,82 @@ def test_a_short_paper_with_sections_still_counts_as_full_text() -> None:
     assert 1000 < len(result.markdown) < 3000
 
 
+PAYWALL_PREVIEW_HTML = (
+    "<html><body><article><h1>Can researchers stop AI making up citations?</h1>"
+    "<p>" + "Artificial intelligence models conjure up fake citations. " * 20 + "</p>"
+    "<h2>Access options</h2><p>Subscribe to this journal. Rent or buy this article. "
+    "Prices may be subject to local taxes which are calculated during checkout.</p>"
+    "<h2>References</h2><p>1. Kalai, A. T. et al. Preprint (2025).</p>"
+    "</article></body></html>")
+
+
+def test_a_kept_fallback_does_not_print_its_reason_twice() -> None:
+    """留成退路的結果，它的原因在 run 裡已經記過一次，不可以再接一次。"""
+
+    downloader = FakeDownloader({"https://example.org/shell": page("<html><body><p>Hi</p></body></html>")})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://example.org/shell"))
+
+    assert result.status is FullTextStatus.TOO_SHORT
+    assert result.note.count("短到不像全文") == 1
+
+
+def test_a_paywall_preview_is_not_full_text() -> None:
+    """付費牆試閱給的是被切斷的正文開頭，缺的部分正是主張可能所在的地方。
+
+    它躲得過另外兩道檢查：有 References 段（參考文獻那條會豁免它），
+    又沒有 Abstract 標題（著陸頁那條不會觸發），字數還過得了 1000 字門檻。
+    """
+
+    downloader = FakeDownloader({"https://www.nature.example/d41586": page(PAYWALL_PREVIEW_HTML)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://www.nature.example/d41586"))
+
+    assert result.status is FullTextStatus.TOO_SHORT
+    assert result.ok is False
+    assert "付費牆" in result.note
+
+
+def test_a_full_paper_page_is_not_refused_just_for_mentioning_a_buy_option() -> None:
+    """完整的文章頁面常在側邊留著「Buy this article」之類的字樣。
+
+    正文都在手上，不可以因為這幾個字就整篇不採用；付費牆那條規則因此限定短內容。
+    """
+
+    body = ("<html><body><article><h1>A real open access paper</h1><h2>Introduction</h2><p>"
+            + "We verify citations against their cited sources in detail. " * 120
+            + "</p><p>Rent or buy this article.</p>"
+            "<h2>References</h2><p>[1] A. Author, 2020.</p></article></body></html>")
+    downloader = FakeDownloader({"https://example.org/oa": page(body)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://example.org/oa"))
+
+    assert len(result.markdown) > LANDING_PAGE_MAX_CHARS
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+
+
+def test_a_subscription_preview_with_a_full_abstract_is_still_used_as_the_abstract() -> None:
+    """Springer 那種 preview 頁有完整摘要，那是可用的摘要證據，不可以跟試閱混為一談。
+
+    所以著陸頁那條檢查要排在付費牆之前。
+    """
+
+    body = ("<html><body><article><h1>Defining quality in peer review reports</h1>"
+            "<h2>Abstract</h2><p>" + "We ran a scoping review of peer review quality. " * 24
+            + "</p><p>This is a preview of subscription content, log in to check access.</p>"
+            "</article></body></html>")
+    downloader = FakeDownloader({"https://link.springer.example/x": page(body)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://link.springer.example/x"))
+
+    assert result.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+    assert "著陸頁" in result.note
+
+
 def test_a_long_paper_without_a_reference_list_is_still_full_text() -> None:
     """3000 字上限是這條規則唯一的保險，要有測試釘住。
 
@@ -1022,6 +1099,167 @@ def test_a_cache_file_from_an_older_rule_set_is_refetched(tmp_path: Path) -> Non
     assert fresh.status is FullTextStatus.GOT_FULL_TEXT
     assert fresh.cache_hit is False
     assert cache.get("doi:10.1/x") is not None   # 這次存的帶版本，下次讀得回來
+
+
+BLOG_HTML = ("<html><body><article><h1>NVIDIA Developer Blog</h1>"
+             "<h2>Developing an AI-powered tool for automatic citation validation</h2>"
+             "<p>" + "We built a pipeline that checks citations against sources. " * 100
+             + "</p><h2>References</h2><p>[1] A. Author, 2020.</p></article></body></html>")
+OTHER_PAPER_HTML = ("<html><body><article><h1>A completely different paper about protein folding</h1>"
+                    "<h2>Introduction</h2><p>" + "Proteins fold in water. " * 100
+                    + "</p><h2>References</h2><p>[1] B. Author, 2019.</p></article></body></html>")
+
+
+def bibliography_only_url_ref(url: str) -> ReferenceMetadata:
+    """只有網址的書目：編號制常見（產品頁、部落格、release note 都沒有 DOI）。"""
+
+    return ReferenceMetadata(url=url)
+
+
+def test_a_reference_with_only_a_url_still_gets_its_content() -> None:
+    """沒有 DOI、arXiv ID、也沒有篇名時，網址是唯一取得內容的路。
+
+    原本這種書目在 fetch() 開頭就回「無法定位全文」，連試都沒試。
+    """
+
+    downloader = FakeDownloader({"https://developer.nvidia.com/blog/x": page(BLOG_HTML)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        bibliography_only_url_ref("https://developer.nvidia.com/blog/x"))
+
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+    assert result.source == "bib_url_html"
+    assert "未經篇名核對" in result.note   # 沒有篇名可核對，證據強度不一樣，要寫出來
+
+
+def test_a_bibliography_url_pointing_at_another_paper_is_refused() -> None:
+    """網址寫錯或重導到首頁時會抓到別篇。標成「拿到全文」的話，
+    下游會變成假的「引用與來源不符」，那是最難查的一種錯。
+    """
+
+    downloader = FakeDownloader({"https://example.org/wrong": page(OTHER_PAPER_HTML)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(title="Assessing citation integrity in biomedical publications",
+                          url="https://example.org/wrong"))
+
+    assert result.ok is False
+    assert result.status is not FullTextStatus.GOT_FULL_TEXT
+    assert "與書目篇名不符" in result.note
+
+
+def test_a_bibliography_url_is_checked_against_a_heading_below_the_site_name() -> None:
+    """網站把自己的名字放在 h1、文章篇名放在 h2 很常見，不能只看第一個標題。"""
+
+    downloader = FakeDownloader({"https://developer.nvidia.com/blog/x": page(BLOG_HTML)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(title="Developing an AI-powered tool for automatic citation validation",
+                          url="https://developer.nvidia.com/blog/x"))
+
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+    assert "篇名核對通過" in result.note
+
+
+def test_a_page_that_merely_cites_the_reference_is_not_accepted_as_it() -> None:
+    """篇名出現在這一頁的參考文獻列表，代表這頁引用了該篇，不代表這頁就是該篇。
+
+    有標題可比時就以標題為準，不可以再退到字串比對去放行。
+    """
+
+    citing_page = ("<html><body><article><h1>An unrelated survey</h1>"
+                   "<h2>Introduction</h2><p>" + "We review the area. " * 100
+                   + "</p><h2>References</h2><p>[1] M. J. Sarol et al., "
+                   "Assessing citation integrity in biomedical publications, 2024.</p>"
+                   "</article></body></html>")
+    downloader = FakeDownloader({"https://example.org/citing": page(citing_page)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(title="Assessing citation integrity in biomedical publications",
+                          url="https://example.org/citing"))
+
+    assert result.ok is False
+    assert "與書目篇名不符" in result.note
+
+
+def test_a_short_title_without_any_heading_is_not_accepted_on_a_substring() -> None:
+    """轉檔器沒輸出標題時才用字串比對，而短篇名（如「Magistral」）誤中的機會太大。"""
+
+    from src.fulltext_sources import _page_title_matches
+
+    body = "Magistral is mentioned here. " + "Other content. " * 100
+
+    assert _page_title_matches(body, "Magistral") is False
+    assert _page_title_matches(
+        "Assessing citation integrity in biomedical publications is the title. "
+        + "Body. " * 100,
+        "Assessing citation integrity in biomedical publications") is True
+
+
+def test_a_bibliography_url_already_tried_as_an_oa_location_is_not_downloaded_twice() -> None:
+    """OpenAlex 給的位置裡已經有同一個網址，剛才的迴圈試過了，不要再打一次。"""
+
+    url = "https://example.org/same"
+    locations = [{"is_oa": True, "landing_page_url": url}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        url: Download(status=403, error="HTTP 403"),
+    })
+
+    FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(doi="10.1/x", title="t", url=url))
+
+    assert downloader.calls.count(url) == 1
+
+
+def test_a_bibliography_url_that_is_blocked_is_not_reported_as_having_no_open_access() -> None:
+    """403 是沒查成功，不是「這篇沒有開放存取全文」。"""
+
+    downloader = FakeDownloader({
+        "https://paywalled.example/x": Download(status=403, error="HTTP 403")})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        bibliography_only_url_ref("https://paywalled.example/x"))
+
+    assert result.status is FullTextStatus.FETCH_FAILED
+    assert result.status is not FullTextStatus.NO_OPEN_ACCESS
+    assert "不代表這篇沒有開放存取全文" in result.note
+    assert "書目寫的網址下載失敗" in result.note
+
+
+def test_a_bibliography_url_serving_a_pdf_is_labelled_as_such() -> None:
+    """來源欄要分得出是書目網址帶來的，不可以混進 oa_pdf。"""
+
+    downloader = FakeDownloader({
+        "https://example.org/paper.pdf": Download(
+            status=200, content_type="application/pdf", body=b"%PDF-1.4 fake")})
+    fetcher = FullTextFetcher(downloader=downloader, cache=None)
+    fetcher._from_pdf = lambda body, source, url, run: FullTextResult(
+        status=FullTextStatus.GOT_FULL_TEXT, markdown="x" * 5000, source=source,
+        url=url, converter="docling")
+
+    result = fetcher.fetch(bibliography_only_url_ref("https://example.org/paper.pdf"))
+
+    assert result.source == "bib_url_pdf"
+
+
+def test_an_authoritative_location_wins_over_the_bibliography_url() -> None:
+    """OpenAlex 的 OA 位置成功時就不要再打書目網址，省一次請求。"""
+
+    locations = [{"is_oa": True, "landing_page_url": "https://europepmc.org/articles/PMC1"}]
+    downloader = FakeDownloader({
+        "https://api.openalex.org/works/doi:": openalex_work(locations),
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC1/fullTextXML":
+            page(JATS_XML, "application/xml"),
+        "https://example.org/bib": page(OTHER_PAPER_HTML),
+    })
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(doi="10.1/x", title="t", url="https://example.org/bib"))
+
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+    assert result.source == "europe_pmc_xml"
+    assert "https://example.org/bib" not in downloader.calls
 
 
 def test_a_short_manual_upload_is_refused_like_any_other_short_page():
