@@ -87,6 +87,69 @@ def test_doi_split_across_lines() -> None:
     assert meta.doi == "10.1109/tifs.2020.2981234"
 
 
+@pytest.mark.parametrize("ref, expected", [
+    # 出版社把 DOI 放進全文連結的路徑，尾巴接副檔名（真實語料：編號制書目）
+    ("[6] Amanda Sizo, Adriano Lino, Alvaro Rocha, and Luis Paulo Reis. Defining quality in peer "
+     "review reports: a scoping review. Knowledge and Information Systems, pages 1-48, 2025. "
+     "URL https://link.springer.com/content/pdf/10.1007/s10115-025-02435-0.pdf.",
+     "10.1007/s10115-025-02435-0"),
+    # 兩段副檔名
+    ('[7] A. B, "T," J., 2020. URL https://example.org/content/10.1234/abcd.full.pdf.',
+     "10.1234/abcd"),
+    # DOI 自己含有句點的部分不可以被剪掉
+    ("[1] Neal Smith Jr and Aaron Cumberledge. Quotation errors in general science journals. "
+     "Proceedings of the Royal Society A, 476(2242):20200538, 2020. doi: 10.1098/rspa.2020.0538.",
+     "10.1098/rspa.2020.0538"),
+])
+def test_doi_drops_the_file_extension_of_a_publisher_link(ref, expected) -> None:
+    """帶副檔名的 DOI 一定查不到，而且會讓失敗原因被寫成「沒有開放存取全文」。"""
+
+    assert extract_reference_metadata(ref).doi == expected
+
+
+@pytest.mark.parametrize("ref, expected", [
+    # 下載鈕的查詢字串（Springer／Wiley）
+    ('[1] A. B, "T," J., 2023. https://x.org/10.1038/s41598-023-41032-5.pdf?download=true',
+     "10.1038/s41598-023-41032-5"),
+    # PLOS 的全文檔連結用 & 接參數
+    ('[2] A. B, "T," J., 2023. https://journals.plos.org/plosone/article/file'
+     '?id=10.1371/journal.pone.0282687&type=printable',
+     "10.1371/journal.pone.0282687"),
+    # 只是結尾長得像副檔名的片段，不在結尾就不可以剪
+    ('[3] A. B, "T," J., 2020, doi: 10.1234/abc.pdf.suffix.1',
+     "10.1234/abc.pdf.suffix.1"),
+])
+def test_doi_drops_query_strings_but_only_trims_the_tail(ref, expected) -> None:
+    """清理只能動結尾。少了結尾那個錨點，中間含 .pdf／.full 的 DOI 會被剪斷。"""
+
+    assert extract_reference_metadata(ref).doi == expected
+
+
+def test_a_doi_that_cleans_up_into_nothing_counts_as_not_found() -> None:
+    """清成 `10.1234/`（空 suffix）卻讓 has_identifier 為真的話，書目比對那條
+    補救路線會被跳過，而且同一個 prefix 的不同 ref 會撞到同一個快取鍵。
+    """
+
+    meta = extract_reference_metadata(
+        '[4] A. B, "T," J., 2020. https://x.org/content/10.1234/.pdf')
+
+    assert meta.doi == ""
+    assert meta.has_identifier is False
+
+
+def test_changing_the_doi_leaves_a_trace_in_the_parse_note() -> None:
+    """萬一清出一個存在但不同篇的 DOI，會抓到別篇論文的全文。
+    那是最難查的一種錯，所以識別碼被改過一定要留痕跡。
+    """
+
+    meta = extract_reference_metadata(
+        '[5] A. B, "T," J., 2025. URL https://link.springer.com/content/pdf/'
+        '10.1007/s10115-025-02435-0.pdf.')
+
+    assert meta.doi == "10.1007/s10115-025-02435-0"
+    assert "10.1007/s10115-025-02435-0.pdf" in meta.parse_note
+
+
 def test_hyphenated_word_across_lines() -> None:
     meta = extract_reference_metadata('[4] A. B, "Privacy-\npreserving citation checks," J., 2020.')
     assert meta.title == "Privacy-preserving citation checks"
