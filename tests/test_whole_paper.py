@@ -669,3 +669,80 @@ def test_layout_bibliography_multi_author_and_year_suffix_pair_separately():
             for pair in result.pairs] == ["ref_a_001", "ref_a_002", "ref_a_003"]
     assert result.references[0].authors[0] == "Brown"
     assert result.references[2].year == "2020b"
+
+
+def test_plos_multiline_footer_does_not_contaminate_reference_or_doi():
+    blocks = (
+        DocumentBlock("body", "A finding [3].", "page:1/block:1", 1,
+                      (70, 90, 280, 115)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref", "3. A. Author. Study in Urban Climate. 2022; 45:101269.",
+                      "page:2/block:2", 2, (70, 90, 290, 115)),
+        DocumentBlock("footer", "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976\n"
+                      "December 6, 2024\n17 / 21", "page:2/block:3", 2,
+                      (36, 749, 576, 758)),
+        DocumentBlock("next_ref", "4. B. Author. Another study.",
+                      "page:3/block:1", 3, (70, 90, 290, 115)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert len(result.references) == 2
+    assert result.references[0].doi == ""
+    assert result.references[0].raw_text.endswith("45:101269.")
+
+
+def test_pdf_wrapped_doi_dot_and_short_suffix_are_preserved():
+    assert _repair_pdf_reference_url_gaps(
+        "doi: 10.1111/nph. 12253") == "doi: 10.1111/nph.12253"
+    assert _repair_pdf_reference_url_gaps(
+        "doi: 10.1016/j. jclinepi.2023.08.011") == (
+            "doi: 10.1016/j.jclinepi.2023.08.011")
+    assert _repair_pdf_reference_url_gaps("doi: 10.36850/mr5.") == "doi: 10.36850/mr5."
+
+    blocks = (
+        DocumentBlock("body", "A finding [1, 2].", "page:1/block:1", 1,
+                      (70, 80, 280, 110)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref1", "[1] A. Author. doi: 10.1016/j.\n"
+                      "jclinepi.2023.08.011", "page:2/block:2", 2,
+                      (70, 80, 290, 110)),
+        DocumentBlock("ref2", "[2] B. Author. doi: 10.36850/mr5.",
+                      "page:2/block:3", 2, (70, 125, 290, 145)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [reference.doi for reference in result.references] == [
+        "10.1016/j.jclinepi.2023.08.011", "10.36850/mr5",
+    ]
+
+
+def test_pmlr_year_at_end_keeps_second_author_for_pairing():
+    blocks = (
+        DocumentBlock("body", "A recent result (Mahadevan & Mathioudakis, 2024) "
+                      "uses retraining.", "page:1/block:1", 1, (55, 80, 280, 110)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (55, 50, 160, 65)),
+        DocumentBlock("ref1", "Mahadevan, A. and Mathioudakis, M. Cost-aware "
+                      "retraining for machine learning. In ICML, 2024.",
+                      "page:2/block:2", 2, (55, 80, 280, 115)),
+        DocumentBlock("indent", "PMLR Proceedings.", "page:2/block:3", 2,
+                      (65, 118, 280, 130)),
+        DocumentBlock("ref2", "Zhang, Y. and Wang, B. Another study. In ICLR, 2023.",
+                      "page:2/block:4", 2, (55, 145, 280, 175)),
+        DocumentBlock("indent2", "Proceedings.", "page:2/block:5", 2,
+                      (65, 178, 280, 190)),
+        DocumentBlock("ref3", "Lee, C. and Kim, D. Third study. In ICML, 2022.",
+                      "page:2/block:6", 2, (55, 205, 280, 235)),
+        DocumentBlock("indent3", "Proceedings.", "page:2/block:7", 2,
+                      (65, 238, 280, 250)),
+        DocumentBlock("ref4", "Chen, E. and Li, F. Fourth study. In ICLR, 2021.",
+                      "page:2/block:8", 2, (55, 265, 280, 295)),
+        DocumentBlock("indent4", "Proceedings.", "page:2/block:9", 2,
+                      (65, 298, 280, 310)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].match_status == "matched"
+    assert result.references[0].authors[:2] == ("Mahadevan", "Mathioudakis")

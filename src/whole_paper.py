@@ -68,7 +68,8 @@ _REF_HEADING = re.compile(
 )
 _NUMERIC_REF = re.compile(r"^\s*(?:\[(?P<bracket>\d+)\]|(?P<plain>[1-9]\d{0,2})[.)])(?:\s+(?P<entry>\S.*))?\s*$")
 _PDF_LICENSE_FOOTER = re.compile(
-    r"^(?:Authorized licensed use limited to:|Downloaded on .+ from IEEE Xplore\.|Restrictions apply\.)",
+    r"^(?:Authorized licensed use limited to:|Downloaded on .+ from IEEE Xplore\.|"
+    r"Restrictions apply\.|PLOS ONE\s*\|\s*https?://doi\.org/)",
     re.I,
 )
 _PDF_FRONTMATTER = re.compile(
@@ -322,6 +323,15 @@ def _reference(raw: str, ref_id: str, locations: tuple[SourceLocation, ...],
 
 def _repair_pdf_reference_url_gaps(raw: str) -> str:
     """Join URL fragments separated only by PDF line breaks."""
+    raw = re.sub(r"\b10\.\s+(?=\d{4,9}/)", "10.", raw)
+    raw = re.sub(r"(\b10\.\d{4,9}/)\s+(?=[A-Za-z0-9])", r"\1", raw)
+    # A line can wrap immediately after a DOI dot.  Require a continuation
+    # shape so a final DOI period is not joined to ordinary prose or PMID.
+    raw = re.sub(
+        r"(\b10\.\d{4,9}/[^\s,;]*\.)\s+"
+        r"(?=(?:\d{5,}(?!\d)|[a-z][a-z0-9-]*\.[A-Za-z0-9]))",
+        r"\1", raw,
+    )
     raw = re.sub(r"\bhtt-\s+ps://", "https://", raw, flags=re.I)
     raw = re.sub(r"(https?://\S*[/])\s+(?=[A-Za-z0-9])", r"\1", raw, flags=re.I)
     raw = re.sub(r"(https?://\S*[-])\s+(?=[A-Za-z0-9])", r"\1", raw, flags=re.I)
@@ -362,6 +372,10 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
     year = ""
     acl = False
     layout = False
+    footer_block_ids = {
+        line.block_id for line in lines
+        if re.match(r"^PLOS ONE\s*\|\s*https?://doi\.org/", line.text.strip(), re.I)
+    }
     first_entry = next((line.text.strip() for line in lines if line.text.strip()), "")
     numeric_style = (bool(_NUMERIC_REF.match(first_entry))
                      or sum(bool(_NUMERIC_REF.match(line.text.strip()))
@@ -413,12 +427,19 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
                         r"(?<![\d:/.])(?:19|20)\d{2}[a-z]?(?!\d)", bibliography,
                     )
                     entry_year = years[-1] if years else ""
+                    if _AUTHOR_LIST_START.match(raw):
+                        # PMLR often puts the year after the title/venue.
+                        # Preserve both surnames in a two-author citation.
+                        entry_authors = raw
+                        entry_acl = False
             entries.append(_reference(raw, current_id, _locations(current), entry_authors,
                                       entry_year, entry_acl))
 
     for index, line in enumerate(lines):
         text = line.text.strip()
         if not text:
+            continue
+        if line.block_id in footer_block_ids:
             continue
         if (line.page is not None and line.bbox and re.fullmatch(r"\d{1,5}", text)
                 and (line.bbox[1] > 740
