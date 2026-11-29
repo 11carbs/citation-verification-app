@@ -150,6 +150,32 @@ def test_changing_the_doi_leaves_a_trace_in_the_parse_note() -> None:
     assert "10.1007/s10115-025-02435-0.pdf" in meta.parse_note
 
 
+def test_a_reference_with_only_a_url_has_a_stable_cache_key() -> None:
+    """只有網址的書目也要有快取鍵，否則每次重跑都重抓。
+
+    ref 編號不可以當鍵（不同論文的 [1] 是不同文獻），網址可以：
+    它是作者自己寫的，指向哪一篇是明確的。
+    """
+
+    from src.reference_metadata import reference_cache_key
+
+    meta = extract_reference_metadata(
+        "[9] CiteSure. Citation verification platform, 2024. URL https://citesure.com/.")
+
+    assert meta.doi == "" and meta.title == "" and meta.arxiv_id == ""
+    assert reference_cache_key(meta) == "url:https://citesure.com/"
+
+
+def test_two_references_with_different_urls_do_not_share_a_cache_key() -> None:
+    meta_a = extract_reference_metadata("[1] X. URL https://a.example/one.")
+    meta_b = extract_reference_metadata("[2] Y. URL https://b.example/two.")
+
+    from src.reference_metadata import reference_cache_key
+
+    assert reference_cache_key(meta_a) != reference_cache_key(meta_b)
+    assert reference_cache_key(meta_a)
+
+
 def test_hyphenated_word_across_lines() -> None:
     meta = extract_reference_metadata('[4] A. B, "Privacy-\npreserving citation checks," J., 2020.')
     assert meta.title == "Privacy-preserving citation checks"

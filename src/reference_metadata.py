@@ -327,4 +327,8 @@ def reference_cache_key(meta: ReferenceMetadata) -> str:
             " ".join(meta.first_author.casefold().split()),
             str(meta.publication_year or ""),
         ))
+    if meta.url:
+        # 只有網址時用網址當鍵。網址是作者自己寫的，指向哪一篇是明確的，
+        # 不像篇名會同名不同篇，所以不必再併上作者與年份。
+        return "url:" + " ".join(meta.url.casefold().split())
     return ""
