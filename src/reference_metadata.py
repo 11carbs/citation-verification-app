@@ -67,6 +67,39 @@ _AUTHOR_YEAR_RE = re.compile(
 # 全部合併之後 8 筆變成 1.000 查得到，誤合併的 2 筆是 0.994、本來就查不到。
 # 要真正修好必須在 PDF 轉檔當下看連字號在不在行尾，那是第一人那一層的事。
 _SOFT_HYPHEN_RE = re.compile(r"([A-Za-z\u00c0-\u00ff])- ([a-z\u00e0-\u00ff])")
+# 頁尾跑進書目裡。PLOS 每頁頁尾是
+# 「PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21」，
+# 跨頁的書目會把整串吃進去，於是這條 ref 抽到的 DOI 變成**被查論文自己的 DOI**。
+# 後果不是查不到，是查到別篇而且查得很順：同一份論文裡好幾條 ref 共用一把快取鍵，
+# 彼此讀到對方的全文，輸出看起來有憑有據。實測 journal.pone.0299976 有 4 條這樣。
+#
+# 三個條件缺一不可（期刊名 + 直槓 + 網址、月 日, 年、頁碼 x / y），少任何一個都
+# 可能誤刪真正的書目內容。寧可漏清，也不要清掉真的東西。
+# 根因是轉檔時就不該把頁尾併進參考文獻，那是第一人那一層；這裡只是自保。
+_RUNNING_FOOTER_RE = re.compile(
+    r"\s+[A-Z][\w .&'-]{1,40}\s*\|\s*https?://\S+\s+"
+    r"[A-Z][a-z]{2,9}\.?\s+\d{1,2},\s*\d{4}\s+\d{1,4}\s*/\s*\d{1,4}(?=\s|$)")
+# DOI 被 PDF 換行切在「10.」後面，轉檔時換行變成空白，於是
+# 「https://doi.org/10. 1093/treephys/tpt016」抽不出 DOI、網址只剩「https://doi.org/10」。
+# 那個殘段還會被當成識別碼，變成好幾條不相干的 ref 共用的快取鍵。
+# 只在 doi 字樣後面才接回去，而且右邊必須是「4～9 位數字 + 斜線」的 DOI 前綴形狀，
+# 免得把「… 10. 2024/25 …」這種一般文字接成假 DOI。
+_SPLIT_DOI_RE = re.compile(r"(doi\.org/|doi:\s*|\bdoi\s+)10\.\s+(?=\d{4,9}/)", re.IGNORECASE)
+# 同一件事也會發生在 DOI 後半段的任何一個點號：`10.1111/nph. 12253`、
+# `10.1016/j. jclinepi.2023.08.011`。不接回去的話 DOI 只剩 `10.1111/nph`、`10.1016/j`，
+# 而 `10.1016/j` 會變成所有 Elsevier 書目共用的一把鍵（實測 3 條書目撞在一起）。
+#
+# 不能改用「後綴太短就丟掉」來解決：`10.36850/mr5` 是真的短 DOI（Journal of Trial
+# and Error），丟掉等於把查得到的文獻判成查不到。
+#
+# 右邊要求整個續接片段含有點號或數字，所以 `…/abcd. in press` 的「in」不會被接進去。
+_SPLIT_DOI_TAIL_RE = re.compile(r"(10\.\d{4,9}/\S*?)\.\s+(?=[a-z0-9]\S*[.\d])", re.IGNORECASE)
+# DOI 解析器的網域：路徑就是 DOI，所以路徑不成形的話整個網址沒有指認能力。
+_DOI_RESOLVER_HOSTS = ("doi.org", "dx.doi.org", "doi.wiley.com")
+# ⚠️ 不要再加「路徑太短就不算」這種一般性規則。第一版這樣寫（路徑少於 4 個字就擋），
+# 打破 4 個既有測試：`https://citesure.com/`（引用一個網站，首頁就是那個「文獻」）、
+# `https://example.org/oa` 這類短路徑都是正常的。擋得住的只有 doi.org 的殘段，
+# 因為只有那個網域的路徑形狀是**已知的**（必須是 DOI），其他網域沒有可靠的判準。
 # APA／Harvard：「作者 (年份). 篇名. 出處」。年份在括號裡，是真實語料裡最常見的
 # 作者年份制寫法（7,294 筆實測佔 32%，ACL 那種裸年份只有 1%）。
 _PAREN_YEAR_RE = re.compile(
@@ -237,8 +270,16 @@ def extract_reference_metadata(ref_raw: str) -> ReferenceMetadata:
     錯的篇名會害系統去抓到別篇論文的全文，比沒有篇名更糟。
     """
 
+    # 順序有意義：先把頁尾整段拿掉，再接回被空白切開的 DOI。
+    # 反過來做的話，頁尾裡那個完整的 DOI 還在，接不接得回去都已經先被 _DOI_RE 抽走。
+    cleaned = _SPLIT_DOI_RE.sub(r"\g<1>10.", _RUNNING_FOOTER_RE.sub("", join_reference_lines(ref_raw)))
+    while True:  # 一條 DOI 可能被切開不只一次
+        rejoined = _SPLIT_DOI_TAIL_RE.sub(r"\g<1>.", cleaned)
+        if rejoined == cleaned:
+            break
+        cleaned = rejoined
     body = _strip_citation_key(
-        _SOFT_HYPHEN_RE.sub(r"\1\2", _LEADING_NUMBER_RE.sub("", join_reference_lines(ref_raw)))
+        _SOFT_HYPHEN_RE.sub(r"\1\2", _LEADING_NUMBER_RE.sub("", cleaned))
     )
     doi_match = _DOI_RE.search(body)
     url_match = _URL_RE.search(body)
@@ -327,8 +368,35 @@ def reference_cache_key(meta: ReferenceMetadata) -> str:
             " ".join(meta.first_author.casefold().split()),
             str(meta.publication_year or ""),
         ))
-    if meta.url:
+    if url_identifies_work(meta.url):
         # 只有網址時用網址當鍵。網址是作者自己寫的，指向哪一篇是明確的，
         # 不像篇名會同名不同篇，所以不必再併上作者與年份。
+        #
+        # 但網址必須先通過 url_identifies_work。2026-11-30 實測踩到：PDF 把 DOI 切在
+        # 「10.」後面，網址只剩 https://doi.org/10，四條不相干的書目全部拿到同一把
+        # 「url:https://doi.org/10」，互相讀到對方的全文。退回空字串的代價只是
+        # 改用整條書目原文當鍵（比較不共用），那永遠不會把兩篇混在一起。
         return "url:" + " ".join(meta.url.casefold().split())
     return ""
+
+
+def url_identifies_work(url: str) -> bool:
+    """這個網址足以指認某一篇文獻嗎。不足就不可以拿它當識別碼或快取鍵。
+
+    判準只有一條：**光看網址就知道是哪一篇**。
+    只擋一種情況：**doi.org 類的解析網址，路徑卻不是完整的 DOI 形狀**
+    （``10.xxxx/yyyy``）。``https://doi.org/10`` 指不到任何東西，它是被 PDF 切斷的殘段。
+
+    其他網域一律放行，包含首頁。引用一個網站時（產品頁、release note），
+    首頁本身就是那筆「文獻」，擋掉會把正常的來源一起擋掉。
+    """
+
+    text = " ".join((url or "").split())
+    match = re.match(r"(?i)^https?://([^/\s]+)(/.*)?$", text)
+    if not match:
+        return False
+    host, path = match.group(1).casefold(), (match.group(2) or "")
+    host = host[4:] if host.startswith("www.") else host
+    if host in _DOI_RESOLVER_HOSTS:
+        return bool(re.match(r"(?i)^/10\.\d{4,9}/\S+$", path))
+    return True
