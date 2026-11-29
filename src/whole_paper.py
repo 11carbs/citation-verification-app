@@ -71,13 +71,17 @@ _PDF_LICENSE_FOOTER = re.compile(
     r"^(?:Authorized licensed use limited to:|Downloaded on .+ from IEEE Xplore\.|Restrictions apply\.)",
     re.I,
 )
+_PDF_FRONTMATTER = re.compile(
+    r"^(?:Citation|Editor|Received|Accepted|Published|Copyright|"
+    r"Funding|Competing interests|Data Availability):", re.I,
+)
 _REFERENCE_END_HEADING = re.compile(
     r"^(?:author biographies|biographies|about the authors|author information|作者簡介|著者簡介)$",
     re.I,
 )
 _REFERENCE_END_NOTICE = re.compile(r"^How to cite this article\s*:", re.I)
 _TABLE_CAPTION = re.compile(r"^\s*Table\s+\d+[.:]", re.I)
-_APPENDIX_HEADING = re.compile(r"^[A-Z]\s+[A-Z][A-Za-z][A-Za-z ]{6,80}$")
+_APPENDIX_HEADING = re.compile(r"^[A-Z]\.?(?:\d+\.)?\s+[A-Z][A-Za-z][A-Za-z ]{4,80}$")
 _AUTHOR_BIO_START = re.compile(
     r"^[A-Z][A-Za-z .'-]{2,80}(?:\s*\([^)]{1,45}\))?\s+received\s+(?:his|her|the|a)\b",
     re.I,
@@ -155,7 +159,9 @@ def _table_block_ids(document: ConvertedDocument) -> set[str]:
     """Exclude PDF table cells when overlapping text blocks lead to a caption."""
     if document.source_format != "pdf":
         return set()
-    excluded: set[str] = set()
+    excluded: set[str] = {
+        block.block_id for block in document.blocks if block.locator.endswith("/table")
+    }
     blocks = [block for block in document.blocks if block.page and block.bbox]
     for caption in blocks:
         if not _TABLE_CAPTION.match(caption.markdown):
@@ -210,8 +216,21 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     current: list[_Line] = []
     for original in [*lines, _Line("", "", "", 0, None, None)]:
         heading = bool(_SECTION_HEADING.fullmatch(original.text.strip()))
+        previous = current[-1] if current else None
+        bridge_blocks = bool(
+            previous and original.text.strip() and not heading
+            and original.block_id != previous.block_id
+            and previous.page is not None and previous.page == original.page
+            and previous.bbox and original.bbox
+            and abs(previous.bbox[0] - original.bbox[0]) < 30
+            and -3 <= original.bbox[1] - previous.bbox[3] <= 19
+            and re.match(r"^[a-zà-öø-ÿ]", original.text.strip())
+            and not re.search(r"[.!?。！？]\s*$", previous.text.strip())
+            and not re.match(r"^(?:Table|Figure|Fig\.|Source|Note)\b", original.text.strip(), re.I)
+        )
         if (not original.text.strip() or heading
-                or (current and original.block_id != current[-1].block_id)):
+                or (current and original.block_id != current[-1].block_id
+                    and not bridge_blocks)):
             if current:
                 paragraphs.append(_Paragraph(
                     " ".join(" ".join(item.text.strip() for item in current).split()),
@@ -227,7 +246,32 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                     line = _Line(cleaned, line.block_id, line.locator, line.line_number,
                                  line.page, line.bbox)
             current.append(line)
-    return paragraphs
+    # In two-column PDFs a sentence may resume on the next page after a
+    # figure/table.  Bridge only a clear grammatical continuation; retain
+    # both pages in the source locations.
+    remove: set[int] = set()
+    for index, paragraph in enumerate(paragraphs):
+        last = paragraph.lines[-1]
+        if (not last.bbox or last.page is None or last.bbox[3] < 700
+                or not re.search(r"\b(?:are|is|were|was|with|and|of|to|the|for)\s*$",
+                                 paragraph.text, re.I)):
+            continue
+        next_page = last.page + 1
+        continuation = next((j for j in range(index + 1, len(paragraphs))
+                             if j not in remove
+                             and paragraphs[j].lines[0].page == next_page
+                             and len(paragraphs[j].text) > 20
+                             and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)), None)
+        if continuation is None:
+            continue
+        merged_lines = paragraph.lines + paragraphs[continuation].lines
+        paragraphs[index] = _Paragraph(
+            paragraph.text + " " + paragraphs[continuation].text,
+            tuple(dict.fromkeys(line.block_id for line in merged_lines)),
+            _locations(list(merged_lines)), merged_lines,
+        )
+        remove.add(continuation)
+    return [paragraph for index, paragraph in enumerate(paragraphs) if index not in remove]
 
 
 def _segment_locations(paragraph: _Paragraph, start: int | None,
@@ -318,10 +362,22 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
     year = ""
     acl = False
     layout = False
-    numeric_style = sum(bool(_NUMERIC_REF.match(line.text.strip())) for line in lines[:30]) >= 2
+    first_entry = next((line.text.strip() for line in lines if line.text.strip()), "")
+    numeric_style = (bool(_NUMERIC_REF.match(first_entry))
+                     or sum(bool(_NUMERIC_REF.match(line.text.strip()))
+                            for line in lines[:30]) >= 2)
     structural_style = sum(bool(_STRUCT_REF.match(line.text.strip())) for line in lines[:30]) >= 2
     acl_style = any(_ACL_REF.match(line.text.strip()) for line in lines[:3])
     first_x = next((line.bbox[0] for line in lines if line.bbox and line.line_number == 1), None)
+    starts = [line.bbox[0] for line in lines if line.bbox and line.line_number == 1]
+    column_bases = [first_x] if first_x is not None else []
+    if first_x is not None:
+        far = [position for position in starts if abs(position - first_x) > 150]
+        if far:
+            candidate = max(far, key=lambda position: sum(
+                abs(other - position) < 4 for other in far))
+            if sum(abs(position - candidate) < 4 for position in far) >= 4:
+                column_bases.append(candidate)
     layout_style = bool(
         first_x is not None and not (numeric_style or structural_style or acl_style)
         and sum(bool(line.bbox and line.line_number == 1
@@ -329,10 +385,10 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
         and sum(bool(line.bbox and line.line_number == 1
                      and line.bbox[0] > first_x + 7) for line in lines[:45]) >= 2
     )
-    last_numeric_index = max(
+    last_numeric_index = (max(
         (index for index, line in enumerate(lines) if _NUMERIC_REF.match(line.text.strip())),
         default=-1,
-    )
+    ) if numeric_style else -1)
 
     def flush() -> None:
         if current:
@@ -352,7 +408,8 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
         if not text:
             continue
         if (line.page is not None and line.bbox and re.fullmatch(r"\d{1,5}", text)
-                and line.bbox[1] > 740):
+                and (line.bbox[1] > 740
+                     or text == str(line.page) and line.bbox[1] > 700)):
             continue  # Printed page number at the bottom margin.
         if _PDF_LICENSE_FOOTER.match(text):
             # A repeated PDF download/license line is never bibliography text.
@@ -384,7 +441,7 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
             flush()
             current = []
             continue
-        number = _NUMERIC_REF.match(text)
+        number = _NUMERIC_REF.match(text) if numeric_style else None
         if number and 1900 <= int(number["bracket"] or number["plain"]) <= 2099:
             number = None  # A broken year/DOI line is not a bibliography number.
         if number and number["plain"] and (number["entry"] or "").lower().startswith(("http://", "https://")):
@@ -443,7 +500,7 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
                 acl_author = None  # Continuation of an author list split by a PDF block.
         layout_start = bool(
             layout_style and line.bbox and line.line_number == 1
-            and abs(line.bbox[0] - first_x) < 3
+            and any(abs(line.bbox[0] - base) < 4 for base in column_bases)
         )
         if number or structural or author or acl_author or layout_start:
             flush()
@@ -489,7 +546,8 @@ def _parse_note_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]
     return tuple(notes)
 
 
-def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True) -> tuple[list[_Mention], list[str], list[str]]:
+def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
+              allow_bracket_numeric: bool = True) -> tuple[list[_Mention], list[str], list[str]]:
     found: list[_Mention] = []
     seen: set[tuple] = set()
     duplicates: list[str] = []
@@ -507,7 +565,7 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True) -> tupl
             duplicates.append(mention.marker)
 
     try:
-        numeric_groups = extract_citation_groups(segment)
+        numeric_groups = extract_citation_groups(segment) if allow_bracket_numeric else []
     except CitationParseError:
         numeric_groups = []
         for marker in _NUMERIC_LIKE.finditer(segment):
@@ -620,11 +678,17 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     section_found = bool(headings or note_references)
     boundary = headings[-1] if headings else len(lines)
     table_blocks = _table_block_ids(document)
+    metadata_blocks = {
+        line.block_id for line in lines[:boundary]
+        if document.source_format == "pdf" and line.page == 1 and line.bbox
+        and line.bbox[0] < 190 and _PDF_FRONTMATTER.match(line.text.strip())
+    }
     body = _paragraphs([line for line in lines[:boundary]
-                        if line.block_id not in table_blocks])
+                        if line.block_id not in table_blocks | metadata_blocks])
     reference_lines = lines[boundary + 1:] if headings else []
     for index, line in enumerate(reference_lines):
-        if re.match(r"^\s*(?:APPENDIX\b|APPENDICES\b)", line.text, re.I):
+        if (re.match(r"^\s*(?:APPENDIX\b|APPENDICES\b)", line.text, re.I)
+                or _APPENDIX_HEADING.fullmatch(line.text.strip())):
             reference_lines = reference_lines[:index]
             break
     parsed_references = (_parse_references(reference_lines) if headings else ()) + note_references
@@ -660,12 +724,17 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     for paragraph in body:
         cursor = 0
         for segment in split_claim_segments(paragraph.text):
+            # Formula labels and isolated table-cell numbers are not claims.
+            if not re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ\u4e00-\u9fff]", segment):
+                continue
             start = paragraph.text.find(segment, cursor)
             end = start + len(segment) if start >= 0 else None
             if end is not None:
                 cursor = end
             mentions, duplicates, invalid = _mentions(
                 segment, allow_parenthesized_numeric=parenthesized_numeric_references,
+                allow_bracket_numeric=(not references or any(
+                    ref.ref_id.startswith("ref_n_") for ref in references)),
             )
             for marker in dict.fromkeys(duplicates):
                 issues.append(ExtractionIssue("REPEATED_REFERENCE_IN_CLAIM",
@@ -677,6 +746,7 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                 continue
             claim_number += 1
             claim_id = f"claim_{claim_number:04d}"
+            claim_locations = _segment_locations(paragraph, start if start >= 0 else None, end)
             for mention in mentions:
                 candidates = [] if mention.unparsed else _candidates(mention, references)
                 if mention.unparsed:
@@ -698,10 +768,11 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                     document_id=document.document_id, claim_id=claim_id,
                     pair_id=f"pair_{len(pairs) + 1:04d}", citation_group_id=claim_id,
                     claim_text=segment, context=paragraph.text,
-                    citation_marker=mention.marker, block_ids=paragraph.block_ids,
+                    citation_marker=mention.marker,
+                    block_ids=tuple(location.block_id for location in claim_locations),
                     match_status=status, reference=reference,
                     candidate_ref_ids=candidate_ids, error_message=message,
-                    source_locations=_segment_locations(paragraph, start if start >= 0 else None, end),
+                    source_locations=claim_locations,
                     paragraph_char_start=start if start >= 0 else None,
                     paragraph_char_end=end,
                 ))

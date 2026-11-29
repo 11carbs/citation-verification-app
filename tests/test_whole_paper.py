@@ -280,6 +280,31 @@ Wang, T. (2024). A source. Journal.
     assert [pair.citation_marker for pair in outcome.pairs] == ["(Wang, 2024)"]
 
 
+def test_author_year_bibliography_ignores_bracketed_example_numbers():
+    paper = ("Example source [1] is shown in a figure. A result (Wang, 2024) is cited.\n\n"
+             "References\nWang, T. (2024). Actual source.\n"
+             "260. Springer, 2011. Continuation of another entry.")
+    outcome = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in outcome.pairs] == ["(Wang, 2024)"]
+    assert not any(ref.ref_id.startswith("ref_n_") for ref in outcome.references)
+
+
+def test_pdf_publisher_citation_sidebar_is_not_an_article_claim():
+    blocks = (
+        DocumentBlock("metadata", "Citation: Example et al. (2024). PLOS ONE 19(12): e0299976.",
+                      "page:1/block:1", 1, (36, 350, 185, 420)),
+        DocumentBlock("body", "A finding is supported [1].", "page:2/block:1", 2,
+                      (200, 100, 520, 125)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3,
+                      (200, 70, 350, 90)),
+        DocumentBlock("ref", "[1] A. Author. Actual source.", "page:3/block:2", 3,
+                      (200, 100, 520, 120)),
+    )
+    document = ConvertedDocument("doc-test", "paper.pdf", "pdf", "", blocks, (), "test")
+    outcome = extract_whole_paper(document)
+    assert [pair.citation_marker for pair in outcome.pairs] == ["[1]"]
+
+
 def test_ambiguous_author_year_is_not_arbitrarily_matched():
     paper = """A result was reported (Wang, 2024).
 
@@ -546,3 +571,74 @@ def test_numeric_range_and_year_suffix_journal_variants():
     author_result = extract_whole_paper(convert_pasted_paper(author))
     assert len(author_result.pairs) == 1
     assert author_result.pairs[0].reference.ref_id == "ref_a_001"
+
+
+def test_pdf_continuation_block_completes_cited_claim_and_preserves_both_locations():
+    blocks = (
+        DocumentBlock("block_1", "A method [1] improves", "page:1/block:1", 1,
+                      (70, 100, 280, 120)),
+        DocumentBlock("block_2", "performance on the benchmark.", "page:1/block:2", 1,
+                      (88, 123, 280, 139)),
+        DocumentBlock("block_3", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("block_4", "[1] A. Author. Study.", "page:2/block:2", 2,
+                      (70, 75, 290, 90)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].claim_text == "A method [1] improves performance on the benchmark."
+    assert result.pairs[0].block_ids == ("block_1", "block_2")
+
+
+def test_pdf_cross_page_grammatical_continuation_after_figure():
+    blocks = (
+        DocumentBlock("block_1", "The measures (Lin, 2004) are",
+                      "page:1/block:1", 1, (70, 720, 280, 760)),
+        DocumentBlock("figure", "Figure 1: Scores", "page:2/block:1", 2,
+                      (70, 80, 280, 180)),
+        DocumentBlock("block_2", "commonly used in evaluation.",
+                      "page:2/block:2", 2, (70, 240, 280, 270)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref", "Lin, C. (2004). A measure study.",
+                      "page:3/block:2", 3, (70, 75, 290, 100)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].claim_text == (
+        "The measures (Lin, 2004) are commonly used in evaluation.")
+    assert [location.page for location in result.pairs[0].source_locations] == [1, 2]
+
+
+def test_isolated_formula_numbers_are_not_cited_claims():
+    blocks = (
+        DocumentBlock("block_1", "(1)\n(2)", "page:1/block:1", 1,
+                      (70, 100, 100, 130)),
+        DocumentBlock("block_2", "A result (1) was reproduced.", "page:1/block:2", 1,
+                      (70, 150, 290, 170)),
+        DocumentBlock("block_3", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("block_4", "1. A. Author. Study.", "page:2/block:2", 2,
+                      (70, 75, 290, 90)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [pair.claim_text for pair in result.pairs] == ["A result (1) was reproduced."]
+
+
+def test_detected_pdf_table_rows_are_not_merged_into_a_claim():
+    blocks = (
+        DocumentBlock("block_1", "A prose finding [1].", "page:1/block:1", 1,
+                      (70, 50, 280, 70)),
+        DocumentBlock("block_2", "First row [1]\nSecond row [2]",
+                      "page:1/block:2/table", 1, (70, 100, 300, 140)),
+        DocumentBlock("block_3", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("block_4", "[1] First source.\n[2] Second source.",
+                      "page:2/block:2", 2, (70, 75, 290, 110)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [pair.claim_text for pair in result.pairs] == ["A prose finding [1]."]
+    assert any(issue.code == "TABLE_BLOCKS_EXCLUDED" for issue in result.issues)
