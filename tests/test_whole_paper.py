@@ -746,3 +746,84 @@ def test_pmlr_year_at_end_keeps_second_author_for_pairing():
         "test", "paper.pdf", "pdf", "", blocks, (), "test"))
     assert result.pairs[0].match_status == "matched"
     assert result.references[0].authors[:2] == ("Mahadevan", "Mathioudakis")
+
+
+def test_author_count_resolves_same_surname_year_when_only_one_fits():
+    paper = (
+        "Li et al. (2024) used attribution. Pesaranghader and Viktor (2016) "
+        "used a detector. Pesaranghader et al. (2016) used a framework.\n\n"
+        "References\n"
+        "Li, X., & Ouyang, J. (2024). Survey.\n"
+        "Li, X., Cao, Y., & Pan, L. (2024). Attribution.\n"
+        "Pesaranghader, A., & Viktor, H. (2016). Detector.\n"
+        "Pesaranghader, A., Viktor, H., & Paquet, E. (2016). Framework."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.reference.ref_id for pair in result.pairs] == [
+        "ref_a_002", "ref_a_003", "ref_a_004",
+    ]
+
+
+def test_numbered_bibliography_matches_unique_narrative_author_year_and_possessive():
+    paper = (
+        "Hartig (1997) developed a scale. Han’s (2007) study followed. "
+        "Li et al. (2022) reported another result.\n\nReferences\n"
+        "40. Hartig T, Korpela K. Study. 1997;14:175–94.\n"
+        "70. Han K-T. Another study. 2007;39:529–56.\n"
+        "72. Li H, Browning M, et al. Review. 2023;856:159292."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.reference.ref_id if pair.reference else None for pair in result.pairs] == [
+        "ref_n_40", "ref_n_70", None,
+    ]
+    assert result.pairs[-1].match_status == "missing_reference"
+
+
+def test_chi_square_degrees_of_freedom_are_not_parenthesized_citations():
+    paper = (
+        "The test was significant: χ² (528) = 39784.978, p < .001 [19].\n\n"
+        "References\n19. A. Author. Statistics paper."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in result.pairs] == ["[19]"]
+
+
+def test_cross_page_hyphenated_author_name_is_restored_for_pairing():
+    blocks = (
+        DocumentBlock("body1", "The approach by Ma-", "page:1/block:1", 1,
+                      (70, 700, 280, 740)),
+        DocumentBlock("body2", "hadevan & Mathioudakis (2024) uses retraining.",
+                      "page:2/block:1", 2, (70, 250, 280, 300)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref1", "Mahadevan, A. and Mathioudakis, M. A study. In ICML, 2024.",
+                      "page:3/block:2", 3, (70, 80, 280, 110)),
+        DocumentBlock("indent1", "PMLR Proceedings.", "page:3/block:3", 3,
+                      (80, 113, 280, 125)),
+        DocumentBlock("ref2", "Zhang, Y. and Wang, B. A study. In ICLR, 2023.",
+                      "page:3/block:4", 3, (70, 140, 280, 170)),
+        DocumentBlock("indent2", "Proceedings.", "page:3/block:5", 3,
+                      (80, 173, 280, 185)),
+        DocumentBlock("ref3", "Lee, C. and Kim, D. A study. In ICML, 2022.",
+                      "page:3/block:6", 3, (70, 200, 280, 230)),
+        DocumentBlock("ref4", "Chen, E. and Li, F. A study. In ICLR, 2021.",
+                      "page:3/block:7", 3, (70, 245, 280, 275)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].claim_text.startswith("The approach by Mahadevan")
+    assert result.pairs[0].reference.ref_id == "ref_a_001"
+
+
+def test_distant_narrative_author_year_and_explicit_number_are_one_pair():
+    paper = (
+        "Li et al. (2022) discuss natural landscapes and their effects [72].\n\n"
+        "References\n"
+        "72. Li H, Browning M, Rigolon A, et al. Beyond greenspace. "
+        "Sci Total Environ. 2023;856:159292."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].citation_marker == "[72]"
+    assert result.pairs[0].reference.ref_id == "ref_n_72"
+    assert any(issue.code == "CITATION_YEAR_MISMATCH" for issue in result.issues)

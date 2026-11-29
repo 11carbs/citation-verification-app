@@ -57,6 +57,7 @@ class _Mention:
     first_author: str = ""
     second_author: str = ""
     year: str = ""
+    author_form: str = ""
     unparsed: bool = False
     uncertain_numeric: bool = False
 
@@ -253,9 +254,11 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     remove: set[int] = set()
     for index, paragraph in enumerate(paragraphs):
         last = paragraph.lines[-1]
+        hyphenated = paragraph.text.endswith("-")
         if (not last.bbox or last.page is None or last.bbox[3] < 700
-                or not re.search(r"\b(?:are|is|were|was|with|and|of|to|the|for)\s*$",
-                                 paragraph.text, re.I)):
+                or not (hyphenated or re.search(
+                    r"\b(?:are|is|were|was|with|and|of|to|the|for)\s*$",
+                    paragraph.text, re.I))):
             continue
         next_page = last.page + 1
         continuation = next((j for j in range(index + 1, len(paragraphs))
@@ -266,8 +269,16 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
         if continuation is None:
             continue
         merged_lines = paragraph.lines + paragraphs[continuation].lines
+        next_text = paragraphs[continuation].text
+        if hyphenated:
+            left = re.search(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)-$", paragraph.text)
+            right = re.match(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)", next_text)
+            keep = bool(left and right and _pdf_keep_hyphen(left[1], right[1], set()))
+            combined = paragraph.text + next_text if keep else paragraph.text[:-1] + next_text
+        else:
+            combined = paragraph.text + " " + next_text
         paragraphs[index] = _Paragraph(
-            paragraph.text + " " + paragraphs[continuation].text,
+            combined,
             tuple(dict.fromkeys(line.block_id for line in merged_lines)),
             _locations(list(merged_lines)), merged_lines,
         )
@@ -310,6 +321,16 @@ def _acl_authors(prefix: str) -> tuple[str, ...]:
 
 def _reference(raw: str, ref_id: str, locations: tuple[SourceLocation, ...],
                author_prefix: str = "", year: str = "", acl: bool = False) -> ReferenceCandidate:
+    if not author_prefix and ref_id.startswith("ref_n_"):
+        # Numbered Vancouver/PLOS entries can still be cited narratively as
+        # "Hartig (1997)".  Derive only an unambiguous first surname/year.
+        plain = re.match(r"^\d+[.)]\s+([A-ZÀ-ÖØ-Þ][\w'’\-]+)\s+[A-Z]", raw)
+        if plain:
+            author_prefix = plain[1]
+            bibliography = re.split(r"https?://|\bdoi:\s*", raw, maxsplit=1,
+                                    flags=re.I)[0]
+            years = re.findall(r"(?<!\d)(?:19|20)\d{2}(?=[;.,])", bibliography)
+            year = years[-1] if years else ""
     doi_match = _DOI.search(raw)
     url_match = _URL.search(raw)
     return ReferenceCandidate(
@@ -388,8 +409,12 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
     if first_x is not None:
         far = [position for position in starts if abs(position - first_x) > 150]
         if far:
-            candidate = max(far, key=lambda position: sum(
-                abs(other - position) < 4 for other in far))
+            left = sorted(position for position in far if position < first_x)
+            frequent_left = [position for position in left if sum(
+                abs(other - position) < 3 for other in left) >= 4]
+            candidate = (frequent_left[0] if first_x > 200 and frequent_left else
+                         max(far, key=lambda position: sum(
+                             abs(other - position) < 4 for other in far)))
             if sum(abs(position - candidate) < 4 for position in far) >= 4:
                 column_bases.append(candidate)
     layout_style = bool(
@@ -522,7 +547,7 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
             year_line = bool(re.search(r"\b(?:19|20)\d{2}[a-z]?\.\s*$", text))
             next_year_line = bool(
                 index + 1 < len(lines)
-                and re.match(r"^(?:19|20)\d{2}[a-z]?\.\s+\S",
+                and re.match(r"^(?:19|20)\d{2}[a-z]?\.(?:\s+\S.*)?$",
                              lines[index + 1].text.strip())
             )
             if not acl_author and can_start and (
@@ -591,7 +616,7 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
         key = (mention.unparsed, mention.marker if mention.unparsed else "",
                mention.number, mention.note_key, mention.target_id,
                mention.first_author.casefold(),
-               mention.second_author.casefold(), mention.year)
+               mention.second_author.casefold(), mention.year, mention.author_form)
         if key not in seen:
             found.append(mention)
             seen.add(key)
@@ -631,8 +656,11 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
                      number=int(match["body"].translate(_SUP_TRANSLATION)),
                      uncertain_numeric=True))
     for match in _PAREN_NUMERIC.finditer(segment) if allow_parenthesized_numeric else ():
-        if re.search(r"\b(?:Eq(?:uation)?|Fig(?:ure)?|Table)\.?\s*$",
-                     segment[:match.start()], re.I):
+        if (re.search(r"\b(?:Eq(?:uation)?|Fig(?:ure)?|Table)\.?\s*$",
+                      segment[:match.start()], re.I)
+                or re.search(r"(?:χ\s*[²2]|chi[- ]square)\s*$",
+                             segment[:match.start()], re.I)
+                or re.match(r"\s*=", segment[match.end():])):
             continue
         try:
             for group in extract_citation_groups("[" + match["body"] + "]"):
@@ -650,7 +678,10 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
         for item in (match["body"] or match["wide_body"]).split(";"):
             if parsed := _PAREN_ITEM.fullmatch(item.strip()):
                 add(_Mention(match.group(), start=match.start(), first_author=parsed["first"],
-                             second_author=parsed["second"] or "", year=parsed["year"]))
+                             second_author=parsed["second"] or "", year=parsed["year"],
+                             author_form=("two" if parsed["second"] else "et_al"
+                                          if re.search(r"\bet\s+al\.|等人", item, re.I)
+                                          else "single")))
             elif (_LIKELY_AUTHOR_YEAR.fullmatch(item.strip())
                   and not item.strip().split()[0].isupper()):
                 add(_Mention(item.strip(), start=match.start(), unparsed=True))
@@ -668,7 +699,10 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
             # taxonomy [13]" each point to one numbered bibliography entry.
             continue
         add(_Mention(match.group(), start=match.start(), first_author=match["first"],
-                     second_author=match["second"] or "", year=match["year"]))
+                     second_author=match["second"] or "", year=match["year"],
+                     author_form=("two" if match["second"] else "et_al"
+                                  if re.search(r"\bet\s+al\.|等人", match.group(), re.I)
+                                  else "single")))
     illustrative_spans = [
         (quote.start(), quote.end()) for quote in _QUOTED_EXAMPLE.finditer(segment)
         if _EXAMPLE_PREFIX.search(segment[:quote.start()])
@@ -694,12 +728,19 @@ def _candidates(mention: _Mention, refs: tuple[ReferenceCandidate, ...]) -> list
                 or ref.ref_id.startswith(base_id + "_dup")]
     # ACL entries may give a full name ("Teixeira da Silva") while the
     # in-text citation uses only the family name ("da Silva").
-    first = mention.first_author.casefold().split()[-1]
+    first = re.sub(r"['’]s$", "", mention.first_author.casefold().split()[-1])
     second = mention.second_author.casefold().split()[-1] if mention.second_author else ""
-    return [ref for ref in refs if ref.year.casefold() == mention.year.casefold()
+    matches = [ref for ref in refs if ref.year.casefold() == mention.year.casefold()
             and ref.authors and ref.authors[0].casefold().split()[-1] == first
             and (not second or len(ref.authors) > 1
                  and ref.authors[1].casefold().split()[-1] == second)]
+    if len(matches) > 1:
+        exact = [ref for ref in matches if
+                 (mention.author_form == "two" and len(ref.authors) == 2)
+                 or (mention.author_form == "et_al" and len(ref.authors) >= 3)]
+        if len(exact) == 1:
+            return exact
+    return matches
 
 
 def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
@@ -770,6 +811,22 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                 allow_bracket_numeric=(not references or any(
                     ref.ref_id.startswith("ref_n_") for ref in references)),
             )
+            numeric = [mention for mention in mentions if mention.number is not None]
+            if len(numeric) == 1:
+                linked = _candidates(numeric[0], references)
+                if len(linked) == 1 and linked[0].authors:
+                    linked_surname = linked[0].authors[0].casefold().split()[-1]
+                    for mention in list(mentions):
+                        surname = re.sub(r"['’]s$", "", mention.first_author.casefold().split()[-1]) if mention.first_author else ""
+                        if mention is numeric[0] or surname != linked_surname:
+                            continue
+                        mentions.remove(mention)
+                        if mention.year and linked[0].year and mention.year != linked[0].year:
+                            issues.append(ExtractionIssue(
+                                "CITATION_YEAR_MISMATCH",
+                                f"{mention.marker} 的年份與明確標記 {numeric[0].marker} "
+                                f"所指 {linked[0].ref_id} 的書目年份 {linked[0].year} 不同。",
+                            ))
             for marker in dict.fromkeys(duplicates):
                 issues.append(ExtractionIssue("REPEATED_REFERENCE_IN_CLAIM",
                                               f"同一引用陳述重複出現 {marker}，已合併為一筆配對。"))
