@@ -3,7 +3,18 @@
 from io import BytesIO
 
 from src.document_conversion import ConvertedDocument, DocumentBlock, convert_document, convert_pasted_paper
-from src.whole_paper import _repair_pdf_reference_url_gaps, extract_whole_paper
+from src.whole_paper import _Line, _join_reference_lines, _repair_pdf_reference_url_gaps, extract_whole_paper
+
+
+def test_pdf_reference_line_fragments_join_after_entry_boundary_is_known():
+    lines = [
+        _Line("Ani Nenkova, and By-", "b1", "page:1/block:1", 1, 1, None),
+        _Line("ron Wallace. A zero-", "b2", "page:1/block:2", 1, 1, None),
+        _Line("assumption study.", "b3", "page:1/block:3", 1, 1, None),
+    ]
+    assert _join_reference_lines(lines) == (
+        "Ani Nenkova, and Byron Wallace. A zero-assumption study."
+    )
 
 
 def test_numeric_citations_match_only_cited_refs_and_expand_range():
@@ -24,6 +35,31 @@ The method uses two sources [1], [3]-[4]. Uncited background is ignored.
     assert len({pair.claim_id for pair in result.pairs}) == 1
     assert all(pair.block_ids == ("block_0001",) for pair in result.pairs)
     assert "Uncited background" not in result.pairs[0].claim_text
+
+
+def test_section_heading_inside_pdf_text_block_is_not_part_of_cited_claim():
+    blocks = (
+        DocumentBlock("body", "Background\nThe literature has grown [1].\nResults\nA second finding [1].",
+                      "page:1/block:1", 1, (72, 80, 400, 180)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2, (72, 80, 200, 90)),
+        DocumentBlock("ref", "[1] A. Author, Source.", "page:2/block:2", 2,
+                      (72, 105, 400, 120)),
+    )
+    document = ConvertedDocument("doc_test", "study.pdf", "pdf", "", blocks, (), "test")
+    pairs = extract_whole_paper(document).pairs
+    assert [pair.claim_text for pair in pairs] == [
+        "The literature has grown [1].", "A second finding [1].",
+    ]
+    assert [pair.source_locations[0].line_start for pair in pairs] == [2, 4]
+
+
+def test_inline_abstract_label_and_docx_heading_are_excluded_from_claim():
+    paper = ("# Methods\n\nBackground: The first claim [1].\n\n"
+             "## Discussion\n\nA second claim [1].\n\nReferences\n[1] Source.")
+    pairs = extract_whole_paper(convert_pasted_paper(paper)).pairs
+    assert [pair.claim_text for pair in pairs] == [
+        "The first claim [1].", "A second claim [1].",
+    ]
 
 
 def test_parenthetical_and_narrative_author_year():
@@ -398,6 +434,74 @@ def test_vancouver_parenthesized_numbers_and_superscript_numeric():
     assert [pair.reference.ref_id for pair in result.pairs] == [
         "ref_n_1", "ref_n_2", "ref_n_2", "ref_n_1",
     ]
+
+
+def test_bracket_numbered_bibliography_does_not_match_parenthesized_steps_or_ranges():
+    paper = ("The first stage used (1) screening, (2) extraction, and (3) review [1]. "
+             "Batch sizes were adjusted to (2-8) samples.\n\nReferences\n"
+             "[1] First source.\n[2] Second source.\n[3] Third source.")
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in result.pairs] == ["[1]"]
+    assert result.pairs[0].reference.ref_id == "ref_n_1"
+
+
+def test_narrative_author_year_followed_by_bracket_number_is_one_citation():
+    paper = ("Wadden et al. (2020) [8] introduced scientific claim verification "
+             "with their SciFact dataset.\n\nReferences\n"
+             "[8] David Wadden et al. SciFact. 2020.")
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].citation_marker == "[8]"
+    assert result.pairs[0].reference.ref_id == "ref_n_8"
+
+
+def test_narrative_author_year_with_short_title_before_bracket_is_one_citation():
+    paper = ("The Jurgens et al. (2018) taxonomy [13] describes citation intent.\n\n"
+             "References\n[13] David Jurgens et al. Citation intent. 2018.")
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in result.pairs] == ["[13]"]
+
+
+def test_illustrative_quoted_author_year_is_not_a_citation():
+    paper = ('For example, “Smith et al. (2020) found that exercise reduces risk” '
+             'becomes “Exercise reduces risk”. A study (Robertson & Zaragoza, 2009) '
+             'reported a result.\n\nReferences\n[1] A different source.')
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in result.pairs] == [
+        "(Robertson & Zaragoza, 2009)",
+    ]
+    assert result.pairs[0].match_status == "missing_reference"
+
+
+def test_author_particle_matches_full_name_acl_reference():
+    paper = ("da Silva et al. (2023) examined citation ethics.\n\nReferences\n"
+             "Jaime A. Teixeira da Silva, Neil J. Vickers, and Serhii Nazarovets. "
+             "2023. From citation metrics to citation ethics.")
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].match_status == "matched"
+    assert result.pairs[0].reference.ref_id == "ref_a_001"
+
+
+def test_pdf_table_examples_are_excluded_but_adjacent_prose_is_retained():
+    blocks = (
+        DocumentBlock("block_1", "A real study [1].", "page:1/block:1", 1,
+                      (72, 30, 250, 60)),
+        DocumentBlock("block_2", "Category\nCitation Context", "page:1/block:2", 1,
+                      (80, 80, 250, 170)),
+        DocumentBlock("block_3", "Sample (Robertson et al., 1994).", "page:1/block:3", 1,
+                      (100, 100, 400, 185)),
+        DocumentBlock("block_4", "Table 1: Samples of each category.", "page:1/block:4", 1,
+                      (170, 210, 400, 225)),
+        DocumentBlock("block_5", "References", "page:2/block:1", 2,
+                      (72, 50, 200, 65)),
+        DocumentBlock("block_6", "[1] A. Author. A real source.", "page:2/block:2", 2,
+                      (72, 75, 450, 90)),
+    )
+    document = ConvertedDocument("test-doc", "paper.pdf", "pdf", "", blocks, (), "test")
+    result = extract_whole_paper(document)
+    assert [pair.citation_marker for pair in result.pairs] == ["[1]"]
+    assert any(issue.code == "TABLE_BLOCKS_EXCLUDED" for issue in result.issues)
 
 
 def test_math_exponent_and_equation_number_are_not_citations():
