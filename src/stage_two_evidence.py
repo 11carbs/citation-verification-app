@@ -25,7 +25,10 @@ from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
 from src.source_evidence import EvidenceResolver
-from src.stage_two_inputs import CitationCase, EvidenceSnapshot, MAX_EVIDENCE_CHARS, PreparedReference, fingerprint
+from src.stage_two_inputs import (
+    CitationCase, EvidenceSnapshot, MAX_EVIDENCE_CHARS, PreparedReference, arxiv_locator,
+    arxiv_version_relation, fingerprint,
+)
 
 
 MAX_FULLTEXT_CHARS = 8_000_000
@@ -44,7 +47,7 @@ class StageTwoFullTextCache(FullTextCache):
                 temp = Path(handle.name)
                 json.dump({"status": result.status.value, "markdown": result.markdown,
                            "source": result.source, "url": result.url, "converter": result.converter,
-                           "note": result.note}, handle, ensure_ascii=False)
+                           "note": result.note, "resolved_url": result.resolved_url}, handle, ensure_ascii=False)
             os.replace(temp, self._path(key))
         except OSError:
             pass
@@ -109,7 +112,7 @@ class LegacyEvidenceProvider:
         parsed = extract_reference_metadata(case.ref_raw)
         linked_url = extract_reference_metadata(case.url)
         supplied = ReferenceMetadata(title=case.title, doi=doi_value(case.doi) or linked_url.doi,
-                                     url=case.url, arxiv_id=linked_url.arxiv_id)
+                                     url=case.url, arxiv_id=linked_url.arxiv_id or arxiv_locator(case.url))
         if _identifier_conflicts(parsed, supplied):
             return replace(self._as_prepared(parsed), identity_status="identifier_conflict",
                            note="交接書目與原始書目的 DOI 或篇名衝突")
@@ -117,7 +120,7 @@ class LegacyEvidenceProvider:
         meta = replace(
             parsed,
             title=parsed.title or case.title.strip(), doi=parsed.doi or doi_value(case.doi),
-            url=parsed.url or case.url, arxiv_id=parsed.arxiv_id or linked_url.arxiv_id,
+            url=parsed.url or case.url, arxiv_id=parsed.arxiv_id or arxiv_locator(parsed.url) or supplied.arxiv_id,
             first_author=parsed.first_author or next(iter(case.authors), ""),
             publication_year=parsed.publication_year or (int(year[1]) if year else None),
         )
@@ -225,32 +228,43 @@ class LegacyEvidenceProvider:
     def _fetch_fulltext(self, meta: ReferenceMetadata, case: CitationCase,
                         reference: PreparedReference) -> FullTextResult:
         key, shareable = self._cache_scope(case, reference)
+        requested = _requested_arxiv_version(case)
         if key in self._fulltext:
             return replace(self._fulltext[key], attempts=(), cache_hit=True)
         disk = self.cache.get(key) if shareable and self.cache is not None else None
-        if disk is not None:
+        if disk is not None and (not requested or arxiv_version_relation(
+                requested, arxiv_locator(disk.resolved_url)) == "matched"):
             return disk
         try:
             result = self.resolver.fulltext.fetch(meta)
         except Exception as error:
             result = FullTextResult(status=FullTextStatus.INTERNAL_ERROR,
                                     note=f"取全文時發生錯誤（{type(error).__name__}）")
-        if result.ok and len(result.markdown) <= MAX_FULLTEXT_CHARS and not _identifier_conflicts(
-                meta, extract_reference_metadata(result.url)):
+        version_relation = arxiv_version_relation(requested, arxiv_locator(result.resolved_url))
+        if (result.ok and len(result.markdown) <= MAX_FULLTEXT_CHARS and version_relation != "conflict"
+                and not _identifier_conflicts(meta, extract_reference_metadata(result.resolved_url or result.url))):
             if len(self._fulltext) >= 4:
                 self._fulltext.pop(next(iter(self._fulltext)))
             self._fulltext[key] = result
-            if shareable and self.cache is not None:
+            if shareable and self.cache is not None and (not requested or version_relation == "matched"):
                 self.cache.put(key, result)
         return result
 
     def retrieve(self, case: CitationCase, reference: PreparedReference) -> EvidenceSnapshot:
         meta = _metadata(reference)
+        requested_version = _requested_arxiv_version(case)
+        fetcher = self.resolver.fulltext
         downloader = getattr(self.resolver.fulltext, "downloader", None)
+        download_start = getattr(downloader, "download_seconds", None)
+        conversion_start = getattr(fetcher, "conversion_seconds", None)
         before = _telemetry(downloader)
         start = time.monotonic()
         full = self._fetch_fulltext(meta, case, reference)
         timing = {"fulltext_fetch_convert_seconds": time.monotonic() - start}
+        if download_start is not None:
+            timing["fulltext_download_seconds"] = downloader.download_seconds - download_start
+        if conversion_start is not None:
+            timing["markdown_conversion_seconds"] = fetcher.conversion_seconds - conversion_start
         _record_telemetry(timing, "fulltext", before, downloader)
         full_status = full.status.name.lower()
         notes = [full.note] if full.note else []
@@ -259,9 +273,12 @@ class LegacyEvidenceProvider:
                     source_identity=reference.source_identity, source_version=reference.version, timing=timing,
                     cache_hits={"fulltext": full.cache_hit, "abstract": None})
         linked = "linked_to_checked_reference" if reference.identity_state == "checked" else "source_unchecked"
-        if full.ok and _identifier_conflicts(meta, extract_reference_metadata(full.url)):
-            return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full.url, identity_status="source_mismatch",
-                                    note="全文來源的識別碼與書目衝突", acquisition="live_fulltext", **base)
+        full_url = full.resolved_url or full.url
+        actual_arxiv = arxiv_locator(full_url)
+        full_relation = arxiv_version_relation(requested_version or _arxiv_work(meta.arxiv_id), actual_arxiv)
+        if full.ok and (full_relation == "conflict" or _identifier_conflicts(meta, extract_reference_metadata(full_url))):
+            return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full_url, identity_status="source_mismatch",
+                                    note="全文來源的識別碼或明列版次與書目衝突", acquisition="live_fulltext", **base)
         if full.ok and len(full.markdown) > MAX_FULLTEXT_CHARS:
             retrieval_status = "fulltext_size_limit"
             notes.append("全文超出檢索字數上限，嘗試摘要")
@@ -275,11 +292,15 @@ class LegacyEvidenceProvider:
             # Weak hits still reach Q2. A warning string alone is not a source passage.
             text = "\n\n".join(p.text for p in selected.passages)
             if text and len(text) <= MAX_EVIDENCE_CHARS:
+                counted_as = linked
+                if requested_version and (not full.resolved_url or full_relation != "matched"):
+                    counted_as = "source_version_unverified"
+                    notes.append("全文未提供足以核對 arXiv 版次的最終來源資訊")
                 passages = tuple({"section": p.section, "text": p.text} for p in selected.passages)
                 return EvidenceSnapshot(
                     EvidenceBasis.FULL_TEXT, text,
-                    full.source, full.url, passages, retrieval_status=retrieval_status,
-                    note="；".join(notes), converter=full.converter, identity_status=linked,
+                    full.source, full_url, passages, retrieval_status=retrieval_status,
+                    note="；".join(notes), converter=full.converter, identity_status=counted_as,
                     acquisition="live_fulltext", **base,
                 )
             if text:
@@ -306,7 +327,11 @@ class LegacyEvidenceProvider:
         if abstract is not None:
             if cache_options:
                 base["cache_hits"]["abstract"] = "沿用本次查詢結果" in abstract.source_note
+            abstract_relation = arxiv_version_relation(requested_version or _arxiv_work(meta.arxiv_id),
+                                                       arxiv_locator(abstract.abstract_url))
             if abstract.ref_number != ref_number or (abstract.source_status == SourceStatus.GOT_ABSTRACT and (
+                abstract_relation == "conflict"
+                or
                 _identifier_conflicts(meta, ReferenceMetadata(title=abstract.title, doi=abstract.doi))
                 or _identifier_conflicts(meta, extract_reference_metadata(abstract.abstract_url))
             )):
@@ -320,11 +345,15 @@ class LegacyEvidenceProvider:
                     notes.append(abstract.source_note or abstract.error_message)
                 if (abstract.source_status == SourceStatus.GOT_ABSTRACT
                         and len(abstract.abstract) <= MAX_EVIDENCE_CHARS and abstract.abstract.strip()):
+                    counted_as = linked
+                    if requested_version:
+                        counted_as = "source_version_unverified"
+                        notes.append("摘要介面未提供可獨立核對的 arXiv 版次")
                     return EvidenceSnapshot(
                         EvidenceBasis.ABSTRACT, abstract.abstract, abstract.abstract_source, abstract.abstract_url,
                         ({"section": "Abstract"},), abstract_status=abstract_status,
                         retrieval_status=retrieval_status, note="；".join(notes),
-                        abstract_requests=abstract.attempts, identity_status=linked, acquisition="live_abstract", **base,
+                        abstract_requests=abstract.attempts, identity_status=counted_as, acquisition="live_abstract", **base,
                     )
                 if len(abstract.abstract) > MAX_EVIDENCE_CHARS:
                     abstract_status = "abstract_size_limit"
@@ -336,3 +365,9 @@ class LegacyEvidenceProvider:
             abstract_requests=abstract.attempts if abstract is not None else (), acquisition="title_fallback",
             identity_status=reference.identity_status, **base,
         )
+
+
+def _requested_arxiv_version(case: CitationCase) -> str:
+    metadata = extract_reference_metadata(case.ref_raw)
+    identifier = metadata.arxiv_id or arxiv_locator(metadata.url) or arxiv_locator(case.url)
+    return identifier if re.search(r"v\d+$", identifier, re.I) else ""

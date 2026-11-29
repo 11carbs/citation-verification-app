@@ -68,6 +68,24 @@ class Checkpoint:
         with self.db:
             self.db.execute("INSERT INTO sessions VALUES (?, ?)", (seconds, reused_steps))
 
+    def hold_predictions(self, item: InputCase, variants: tuple[str, ...], reference: dict, error: str) -> None:
+        """Invalidate every method for a known conflict without deleting model history."""
+        key = item.case.key
+        evidence = (self.read(key, "evidence") or {}).get("evidence")
+        q1 = self.read(key, "q1")
+        records = []
+        for variant in variants:
+            previous = self.read(key, variant) or {}
+            records.append((*key, variant, canonical(audit_json({
+                "case": asdict(item.case), "variant": variant, "status": "identity_conflict",
+                "label": None, "error": error, "reference": reference, "q1": q1,
+                "evidence": evidence if variant.startswith("jev-") else None,
+                "decision_basis": None, "evidence_id": None, "model_result": None,
+                "superseded_model_result": previous.get("model_result") or previous.get("superseded_model_result"),
+            }))))
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)", records)
+
     def saved_steps(self) -> int:
         return self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
 
@@ -144,6 +162,8 @@ class StageTwoRunner:
 
     def run_case(self, item: InputCase, variants: tuple[str, ...]) -> None:
         case = item.case
+        if self._hold_if_conflicted(item, variants):
+            return
         pending = []
         for variant in variants:
             cached = self.checkpoint.read(case.key, variant)
@@ -161,10 +181,7 @@ class StageTwoRunner:
             return
 
         reference = self._reference(item)
-        if reference.identity_state == "conflict":
-            for variant in pending:
-                self._record(item, variant, reference, status="identity_conflict",
-                             error=reference.note or "文獻身分有衝突，需人工核對")
+        if self._hold_if_conflicted(item, variants):
             return
         if item.evidence is not None and not item.admitted_snapshot and not self.checkpoint.simulated:
             for variant in pending:
@@ -184,15 +201,30 @@ class StageTwoRunner:
         jev_variants = [variant for variant in pending if variant.startswith("jev-")]
         if jev_variants:
             self._run_jev(item, reference, jev_variants)
+            if self._hold_if_conflicted(item, variants):
+                return
         if "llm-direct" in pending:
-            fetched = self.checkpoint.read(case.key, "evidence") or {}
-            evidence = fetched.get("evidence") or {}
-            if evidence.get("identity_status") in CONFLICT_STATUSES:
-                self._record(item, "llm-direct", reference, status="identity_conflict",
-                             error=evidence.get("note") or "證據來源有衝突，需人工核對")
-            else:
-                result = self._call(self.models.llm, case.claim_text, reference.title)
-                self._record(item, "llm-direct", reference, model_result=result)
+            result = self._call(self.models.llm, case.claim_text, reference.title)
+            self._record(item, "llm-direct", reference, model_result=result)
+
+    def _hold_if_conflicted(self, item: InputCase, variants: tuple[str, ...]) -> bool:
+        key = item.case.key
+        state = self.checkpoint.read(key, "reference") or {}
+        reference = PreparedReference(**state["reference"]) if "reference" in state else item.reference
+        evidence = (self.checkpoint.read(key, "evidence") or {}).get("evidence") or (
+            asdict(item.evidence) if item.evidence else {}
+        )
+        problem = (asdict(reference) if reference and reference.identity_state == "conflict" else
+                   evidence if evidence.get("identity_status") in CONFLICT_STATUSES else None)
+        if problem is None:
+            return False
+        # Include prior variants even if the continuation was originally requested for a subset.
+        affected = tuple(variant for variant in VARIANTS if variant in variants or self.checkpoint.read(key, variant))
+        details = {**asdict(reference), "identity_state": reference.identity_state,
+                   "source_identity": reference.source_identity} if reference else {}
+        self.checkpoint.hold_predictions(item, affected, details,
+                                         problem.get("note") or "文獻或證據身分衝突，需人工核對")
+        return True
 
     def _reference(self, item: InputCase) -> PreparedReference:
         decision = self.checkpoint.read(item.case.key, "reference")
@@ -254,9 +286,10 @@ class StageTwoRunner:
             return
         evidence = self._evidence(item, reference)
         if evidence.basis == EvidenceBasis.UNAVAILABLE:
-            status = "retrieval_error" if evidence.fulltext_status == "internal_error" else "unverifiable"
             if evidence.identity_status in CONFLICT_STATUSES:
-                status = "identity_conflict"
+                # run_case will atomically put all variants, including historical results, on hold.
+                return
+            status = "retrieval_error" if evidence.fulltext_status == "internal_error" else "unverifiable"
             for variant in variants:
                 self._record(item, variant, reference, q1=q1, evidence=evidence, status=status, error=evidence.note)
             return

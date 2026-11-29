@@ -31,7 +31,7 @@ OpenAlex 額度（2026-11-26 實測免費金鑰）：每日 US$1 ＝ 10,000 cred
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
 from html.parser import HTMLParser
@@ -113,6 +113,7 @@ class FullTextResult:
     note: str = ""
     attempts: tuple[dict, ...] = ()
     cache_hit: bool = False
+    resolved_url: str = ""
 
     @property
     def ok(self) -> bool:
@@ -148,6 +149,7 @@ class Download:
     content_type: str = ""
     body: bytes = b""
     error: str = ""
+    resolved_url: str = ""
 
     @property
     def ok(self) -> bool:
@@ -194,10 +196,18 @@ class RequestsDownloader:
         self.attempts: list[dict] = []
         self.wait_seconds = 0.0
         self.retry_attempts = 0
+        self.download_seconds = 0.0
         self._last_call: dict[str, float] = {}
         self._cooldown: dict[str, float] = {}
 
     def get(self, url: str, params: dict | None = None, *, accept: str = "") -> Download:
+        started = time.monotonic()
+        try:
+            return self._get(url, params, accept=accept)
+        finally:
+            self.download_seconds += time.monotonic() - started
+
+    def _get(self, url: str, params: dict | None, *, accept: str) -> Download:
         host = urlsplit(url).netloc
         now = time.monotonic()
         if self._cooldown.get(host, 0.0) > now:
@@ -248,9 +258,12 @@ class RequestsDownloader:
                     return Download(status=response.status_code,
                                     error=f"檔案超過 {self.max_bytes // (1024 * 1024)} MB 上限")
                 event["bytes"] = len(body)
+                response_url = getattr(response, "url", "")
+                final = urlsplit(response_url if isinstance(response_url, str) else "")
+                resolved = f"{final.scheme}://{final.hostname}{final.path}" if final.hostname else ""
                 return Download(status=response.status_code,
                                 content_type=str(response.headers.get("Content-Type", "")),
-                                body=body)
+                                body=body, resolved_url=resolved)
         return Download(error=error or "下載失敗")
 
     def _read(self, response: requests.Response) -> bytes | None:
@@ -474,6 +487,7 @@ class FullTextCache:
             converter=str(record.get("converter", "")),
             note=str(record.get("note", "")),
             cache_hit=True,
+            resolved_url=str(record.get("resolved_url", "")),
         )
 
     def put(self, key: str, result: FullTextResult) -> None:
@@ -490,6 +504,7 @@ class FullTextCache:
                 "url": result.url,
                 "converter": result.converter,
                 "note": result.note,
+                "resolved_url": result.resolved_url,
             }, ensure_ascii=False), encoding="utf-8")
         except OSError:
             return
@@ -541,6 +556,7 @@ class FullTextFetcher:
         # 而且 OpenAlex 的篇名查每次 10 credits，每天只有 1,000 次。
         # 真的不要快取（例如單元測試）就明寫 cache=None。
         self.cache: FullTextCache | None = FullTextCache() if cache is _UNSET else cache
+        self.conversion_seconds = 0.0
 
     # ---- 對外 ----
     def fetch(self, meta: ReferenceMetadata) -> FullTextResult:
@@ -755,7 +771,9 @@ class FullTextFetcher:
             run.note(f"Europe PMC 全文下載失敗（{_reason(download)}）")
             return FullTextResult(status=FullTextStatus.FETCH_FAILED,
                                   source="europe_pmc_xml", url=url)
+        started = time.monotonic()
         markdown = jats_to_markdown(download.text)
+        self.conversion_seconds += time.monotonic() - started
         if not markdown.strip():
             run.note("Europe PMC 的 JATS XML 解析不出內文")
             result = FullTextResult(status=FullTextStatus.CONVERT_FAILED,
@@ -768,7 +786,7 @@ class FullTextFetcher:
             run.keep(result)
             return result
         run.note("用 Europe PMC 的 JATS XML 取得全文")
-        return result
+        return replace(result, resolved_url=download.resolved_url)
 
     def _from_pdf_url(self, url: str, run: _Run, *, source: str = "oa_pdf") -> FullTextResult:
         download = self.downloader.get(url, accept="application/pdf")
@@ -781,10 +799,12 @@ class FullTextFetcher:
         if download.looks_like_html and not download.looks_like_pdf:
             run.note("標示為 PDF 的連結實際回傳 HTML，改用 HTML 解析")
             return self._convert_html(download, url, run, source="oa_html")
-        return self._from_pdf(download.body, source, url, run)
+        return replace(self._from_pdf(download.body, source, url, run), resolved_url=download.resolved_url)
 
     def _from_pdf(self, data: bytes, source: str, url: str, run: _Run) -> FullTextResult:
+        started = time.monotonic()
         markdown, converter, error = pdf_to_markdown(data)
+        self.conversion_seconds += time.monotonic() - started
         if not converter:
             run.note("本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）")
             result = FullTextResult(status=FullTextStatus.NO_CONVERTER, source=source, url=url)
@@ -816,14 +836,16 @@ class FullTextFetcher:
             return FullTextResult(status=FullTextStatus.FETCH_FAILED, source="oa_html", url=url)
         if download.looks_like_pdf:
             run.note("出版社頁面直接回傳 PDF")
-            return self._from_pdf(download.body, "oa_pdf", url, run)
+            return replace(self._from_pdf(download.body, "oa_pdf", url, run), resolved_url=download.resolved_url)
         result = self._convert_html(download, url, run, source="oa_html")
         if result.ok:
             run.note("用出版社的 HTML 頁面取得全文")
         return result
 
     def _convert_html(self, download: Download, url: str, run: _Run, *, source: str) -> FullTextResult:
+        started = time.monotonic()
         markdown, converter = html_to_markdown(download.text)
+        self.conversion_seconds += time.monotonic() - started
         if not markdown.strip():
             run.note(f"{url} 解析不出內文")
             result = FullTextResult(status=FullTextStatus.CONVERT_FAILED, source=source,
@@ -834,7 +856,7 @@ class FullTextFetcher:
         if result.status is FullTextStatus.TOO_SHORT:
             run.note(f"{url}：{result.note}")
             run.keep(result)
-        return result
+        return replace(result, resolved_url=download.resolved_url)
 
     # ---- OpenAlex 路由 ----
     def _openalex_locations(self, meta: ReferenceMetadata, run: _Run) -> list[dict]:
@@ -1051,12 +1073,8 @@ def _converted(markdown: str, source: str, url: str, converter: str, note: str,
 
 def _with_note(result: FullTextResult, run: _Run) -> FullTextResult:
     note = "；".join(part for part in (run.text, result.note) if part)
-    return FullTextResult(status=result.status, markdown=result.markdown, source=result.source,
-                          url=result.url, converter=result.converter, note=note,
-                          attempts=result.attempts, cache_hit=result.cache_hit)
+    return replace(result, note=note)
 
 
 def _replace_attempts(result: FullTextResult, attempts: tuple[dict, ...]) -> FullTextResult:
-    return FullTextResult(status=result.status, markdown=result.markdown, source=result.source,
-                          url=result.url, converter=result.converter, note=result.note,
-                          attempts=attempts, cache_hit=result.cache_hit)
+    return replace(result, attempts=attempts)

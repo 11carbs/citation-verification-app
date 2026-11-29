@@ -176,7 +176,7 @@ def _one_evaluation(run: dict, gold: dict, variant: str, target: str, include_ti
         key = _case_key(case)
         record = by_case.get(key, {})
         status = record.get("status", "pending")
-        prediction = record.get("label")
+        prediction = record.get("label") if status != "identity_conflict" else None
         result = record.get("model_result") or {}
         actual = None
         evidence_id = record.get("evidence_id") or ""

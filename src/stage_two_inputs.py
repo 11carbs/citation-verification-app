@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import random
 import re
+from urllib.parse import unquote, urlsplit
 
 from src.abstract_sources import doi_value
 from src.reference_metadata import extract_reference_metadata
@@ -34,6 +35,35 @@ def canonical(value: object) -> str:
 
 def fingerprint(value: object) -> str:
     return sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
+def arxiv_locator(url: str) -> str:
+    try:
+        target = urlsplit(url)
+        host = target.hostname
+    except ValueError:
+        return ""
+    if host not in {"arxiv.org", "www.arxiv.org", "export.arxiv.org"}:
+        return ""
+    match = re.fullmatch(r"/(?:abs|html|pdf)/(.+?)(?:\.pdf)?/?", unquote(target.path), re.I)
+    if not match:
+        return ""
+    identifier = match[1].casefold()
+    return identifier if re.fullmatch(r"(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})(?:v\d+)?", identifier) else ""
+
+
+def arxiv_version_relation(expected: str, candidate: str) -> str:
+    if not expected or not candidate:
+        return "unverified"
+    expected, candidate = expected.casefold(), candidate.casefold()
+    work = lambda value: re.sub(r"v\d+$", "", value)
+    if work(expected) != work(candidate):
+        return "conflict"
+    if re.search(r"v\d+$", expected):
+        if not re.search(r"v\d+$", candidate):
+            return "unverified"
+        return "matched" if expected == candidate else "conflict"
+    return "matched"
 
 
 def audit_json(value: object):
@@ -319,7 +349,7 @@ def _from_frozen(payload: dict, *, pinned: bool) -> list[InputCase]:
         expected_dois = {doi_value(value) for value in (case.doi, parsed.doi) if doi_value(value)}
         if expected_dois and expected_dois != {doi_value(reference.doi)}:
             raise ValueError("固定證據的 DOI 與原始書目衝突。")
-        expected_arxiv = parsed.arxiv_id.casefold()
+        expected_arxiv = parsed.arxiv_id.casefold() or arxiv_locator(case.url)
         actual_arxiv = reference.arxiv_id.casefold()
         if expected_arxiv and (
             expected_arxiv != actual_arxiv if re.search(r"v\d+$", expected_arxiv)
@@ -341,17 +371,17 @@ def _from_frozen(payload: dict, *, pinned: bool) -> list[InputCase]:
         if (source_metadata.doi and reference.doi
                 and doi_value(source_metadata.doi) != doi_value(reference.doi)):
             raise ValueError("固定證據網址的 DOI 與書目衝突。")
-        if source_metadata.arxiv_id and reference.arxiv_id and (
-            re.sub(r"v\d+$", "", source_metadata.arxiv_id.casefold())
-            != re.sub(r"v\d+$", "", reference.arxiv_id.casefold())
-        ):
+        source_arxiv = arxiv_locator(evidence.url)
+        if arxiv_version_relation(expected_arxiv or reference.arxiv_id, source_arxiv) == "conflict":
             raise ValueError("固定證據網址的 arXiv ID 與書目衝突。")
         admitted = bool(current and pinned and reference.identity_state == "checked" and reference.version
                         and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
                         and evidence.identity_status == "linked_to_checked_reference"
                         and evidence.source_identity == reference.source_identity
                         and evidence.source_version == reference.version and evidence.acquisition
-                        and evidence.source and evidence.url)
+                        and evidence.source and evidence.url
+                        and (not re.search(r"v\d+$", expected_arxiv)
+                             or arxiv_version_relation(expected_arxiv, source_arxiv) == "matched"))
         if not admitted:
             if reference.identity_state != "conflict":
                 reference = replace(reference, identity_status="fixed_unverified", title_source="supplied_snapshot")
