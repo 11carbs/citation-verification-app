@@ -21,6 +21,17 @@ _TITLE_RE = re.compile(
     re.DOTALL,
 )
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"“”<>]+)", re.IGNORECASE)
+# 出版社的全文連結常把 DOI 直接放進路徑再接副檔名
+# （link.springer.com/content/pdf/10.1007/s10115-025-02435-0.pdf）。
+# 連副檔名一起當成 DOI 的話，識別碼查詢一定查不到，
+# 失敗原因還會被寫成「沒有開放存取全文」，看不出真因是解析錯誤。
+_DOI_FILE_SUFFIX_RE = re.compile(r"\.(?:pdf|html?|xml|epub|full)$", re.IGNORECASE)
+# 下載鈕的連結還會在 DOI 後面接查詢字串或片段
+# （`…-5.pdf?download=true`、`…pone.0282687&type=printable`）。
+_DOI_QUERY_TAIL_RE = re.compile(r"[?#&].*$")
+# 清完要還是個 DOI。清成 `10.1234/`（空 suffix）卻讓 has_identifier 為真的話，
+# Crossref 補救會被跳過，而且同一個 prefix 的不同 ref 會撞到同一個快取鍵。
+_DOI_SHAPE_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _URL_RE = re.compile(r"https?://[^\s\"“”<>]+", re.IGNORECASE)
 # arXiv:2602.23452 / arXiv:2602.23452v2 / arxiv.org/abs/2602.23452 / 舊式 cs.CL/0112017
 _ARXIV_RE = re.compile(
@@ -140,6 +151,26 @@ def _clean(value: str | None) -> str:
             continue
         break
     return value
+
+
+def _trim_doi(raw: str) -> str:
+    """清掉尾端標點、查詢字串，再清掉出版社連結留下的檔案副檔名。
+
+    ``.full.pdf`` 這種兩段的也要清掉，所以重複清到不再變動為止。
+    真正的 DOI 以 ``.pdf`` 結尾的情況實務上不存在，
+    而帶著副檔名的 DOI 是一定查不到的，所以寧可清掉。
+
+    清完不像 DOI 就回空字串——當作沒抽到，讓書目比對那條路去救，
+    比留一個查不到的識別碼好：有識別碼就不會觸發比對。
+    """
+
+    doi = _clean(_DOI_QUERY_TAIL_RE.sub("", _clean(raw))).lower()
+    while True:
+        trimmed = _clean(_DOI_FILE_SUFFIX_RE.sub("", doi))
+        if trimmed == doi:
+            break
+        doi = trimmed
+    return doi if _DOI_SHAPE_RE.match(doi) else ""
 
 
 def _looks_like_title(value: str) -> bool:
@@ -264,9 +295,15 @@ def extract_reference_metadata(ref_raw: str) -> ReferenceMetadata:
         notes.append(f"篇名依作者年份制樣式抽出（{title_style}）")
     if arxiv_id:
         notes.append(f"抓到 arXiv ID {arxiv_id}")
+    doi_raw = _clean(doi_match.group(1)).lower() if doi_match else ""
+    doi = _trim_doi(doi_match.group(1)) if doi_match else ""
+    if doi_raw and doi != doi_raw:
+        # 識別碼被改過一定要留痕跡。萬一清出一個存在但不同篇的 DOI，
+        # 後面會拿到別篇論文的全文，而那是最難查的一種錯。
+        notes.append(f"DOI 從連結清成 {doi or '（清完不像 DOI，當作沒抽到）'}，原文是 {doi_raw}")
     return ReferenceMetadata(
         title=title,
-        doi=_clean(doi_match.group(1)).lower() if doi_match else "",
+        doi=doi,
         url=_clean(url_match.group(0)) if url_match else "",
         arxiv_id=arxiv_id,
         parse_note="；".join(notes),
@@ -290,4 +327,8 @@ def reference_cache_key(meta: ReferenceMetadata) -> str:
             " ".join(meta.first_author.casefold().split()),
             str(meta.publication_year or ""),
         ))
+    if meta.url:
+        # 只有網址時用網址當鍵。網址是作者自己寫的，指向哪一篇是明確的，
+        # 不像篇名會同名不同篇，所以不必再併上作者與年份。
+        return "url:" + " ".join(meta.url.casefold().split())
     return ""

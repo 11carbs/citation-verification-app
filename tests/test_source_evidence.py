@@ -96,6 +96,34 @@ def test_full_text_wins_and_skips_the_abstract_lookup():
     assert lookup.calls == 0  # 拿到全文就不要再花一次查摘要的額度
 
 
+def test_a_landing_page_abstract_is_used_as_the_abstract_not_thrown_away():
+    """著陸頁拿到的那一兩千字就是摘要。丟掉的話，遇上摘要查詢也失敗就變成「無法查核」。
+
+    這個組合（著陸頁＋查摘要失敗）之前沒有測試涵蓋，而它正是手上有證據卻不給分數
+    的那種錯誤。
+    """
+
+    landing = FullTextResult(
+        status=FullTextStatus.ABSTRACT_PAGE_ONLY,
+        markdown="# Paper\n\n## Abstract\n\nWe checked 636 citations.",
+        source="oa_html", url="https://publisher.example/paper",
+        converter="trafilatura", note="轉出來 1424 字，只有摘要段、沒有參考文獻")
+    fetcher = FakeFetcher(landing)
+    lookup = FakeLookup(ReferenceLookupResult(
+        ref_number=1, title="t", abstract="",
+        source_status=SourceStatus.LOOKUP_FAILED,
+        source_note="Semantic Scholar 限流"))
+
+    evidence = EvidenceResolver(fetcher, lookup).resolve(pair())
+
+    assert evidence.basis is EvidenceBasis.ABSTRACT
+    assert "636 citations" in evidence.text
+    assert evidence.unverifiable is False
+    assert evidence.source == "oa_html"
+    assert "著陸頁" in evidence.note
+    assert lookup.calls == 0   # 手上已經有摘要，不要再花一次查詢額度
+
+
 def test_falls_back_to_the_abstract_when_there_is_no_full_text():
     fetcher = FakeFetcher(FullTextResult(status=FullTextStatus.NO_OPEN_ACCESS,
                                          note="沒有可用的開放存取位置"))
