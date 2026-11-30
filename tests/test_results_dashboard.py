@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 
-from src.results_dashboard import count_judgments, count_sources, source_statuses
+from src.results_dashboard import (
+    count_evidence, count_judgments, count_sources, evidence_statuses, source_statuses,
+)
 
 
 def _pair(ref_id):
@@ -18,7 +20,7 @@ def test_source_counts_use_unique_references_and_keep_failures_separate():
     ]
     statuses = source_statuses(refs, [_pair(f"ref_{number}") for number in range(1, 5)], rows)
     assert statuses == {
-        "ref_1": "已找到", "ref_2": "查無相符來源", "ref_3": "待查或未確認",
+        "ref_1": "書目已確認", "ref_2": "查無相符來源", "ref_3": "待查或未確認",
         "ref_4": "身分衝突", "ref_5": "未被引用",
     }
     counts = count_sources(statuses)
@@ -40,3 +42,101 @@ def test_final_counts_exclude_title_only_and_simulated_absence_of_evidence():
     counts = count_judgments(rows, "jev-v1", 5)
     assert (counts.total, counts.supported, counts.uncertain,
             counts.unsupported, counts.pending) == (5, 1, 1, 0, 3)
+
+
+def _ambiguous(*ref_ids):
+    return SimpleNamespace(reference=None, candidate_ref_ids=tuple(ref_ids))
+
+
+def test_reference_cited_only_by_an_ambiguous_marker_is_not_reported_as_uncited():
+    """歧義配對的候選文獻仍然被引用，標成「未被引用」會把配對問題藏起來。"""
+    refs = [SimpleNamespace(ref_id="ref_1"), SimpleNamespace(ref_id="ref_2"),
+            SimpleNamespace(ref_id="ref_3")]
+    statuses = source_statuses(refs, [_pair("ref_1")], [],
+                               review_pairs=[_ambiguous("ref_2", "ref_1")])
+    assert statuses["ref_2"] == "僅歧義引用，未送查"
+    assert statuses["ref_3"] == "未被引用"
+    counts = count_sources(statuses)
+    assert (counts.cited, counts.uncited, counts.ambiguous_only) == (2, 1, 1)
+
+
+def test_candidate_with_a_wrong_year_or_author_is_not_counted_as_no_source_found():
+    """「查無候選」和「查到了但不是這篇」是兩種失敗，不可以併成同一格。"""
+    refs = [SimpleNamespace(ref_id=f"ref_{number}") for number in (1, 2)]
+    rows = [
+        {"case": {"ref_id": "ref_1"}, "reference": {"identity_state": "check_failed", "identity_status": "no_candidate"}},
+        {"case": {"ref_id": "ref_2"}, "reference": {"identity_state": "check_failed", "identity_status": "year_mismatch"}},
+    ]
+    statuses = source_statuses(refs, [_pair("ref_1"), _pair("ref_2")], rows)
+    assert statuses == {"ref_1": "查無相符來源", "ref_2": "有候選但對不上"}
+    counts = count_sources(statuses)
+    assert (counts.not_found, counts.mismatch) == (1, 1)
+
+
+def test_confirmed_bibliography_without_retrievable_text_is_not_counted_as_evidence():
+    """書目身分核對通過 ≠ 拿得到可比對的內容；退回只剩篇名就是沒有來源文本。"""
+    refs = [SimpleNamespace(ref_id=f"ref_{number}") for number in (1, 2, 3)]
+    pairs = [_pair(f"ref_{number}") for number in (1, 2, 3)]
+    rows = [
+        {"case": {"ref_id": "ref_1"}, "reference": {"identity_state": "checked", "identity_status": "crossref_doi"},
+         "evidence": {"basis": "全文"}},
+        {"case": {"ref_id": "ref_2"}, "reference": {"identity_state": "checked", "identity_status": "crossref_doi"},
+         "evidence": {"basis": "篇名"}},
+        {"case": {"ref_id": "ref_3"}, "reference": {"identity_state": "checked", "identity_status": "crossref_doi"},
+         "evidence": None},
+    ]
+    assert count_sources(source_statuses(refs, pairs, rows)).found == 3
+    statuses = evidence_statuses(refs, pairs, rows)
+    assert statuses == {"ref_1": "取得全文", "ref_2": "無來源文本", "ref_3": "尚未取證"}
+    counts = count_evidence(statuses)
+    assert (counts.cited, counts.full_text, counts.abstract,
+            counts.no_source_text, counts.not_retrieved) == (3, 1, 0, 1, 1)
+
+
+def test_strongest_evidence_wins_when_one_reference_is_cited_several_times():
+    refs = [SimpleNamespace(ref_id="ref_1")]
+    rows = [
+        {"case": {"ref_id": "ref_1"}, "evidence": {"basis": "摘要"}},
+        {"case": {"ref_id": "ref_1"}, "evidence": {"basis": "全文"}},
+        {"case": {"ref_id": "ref_1"}, "evidence": {"basis": "篇名"}},
+    ]
+    assert evidence_statuses(refs, [_pair("ref_1")], rows) == {"ref_1": "取得全文"}
+
+
+def test_unverifiable_is_a_result_and_is_not_folded_into_the_outstanding_count():
+    """拿不到來源文本是本系統的結論，不是「還沒跑完」。"""
+    rows = [
+        {"case": {"pair_id": "p1"}, "variant": "jev-v1", "status": "completed",
+         "decision_basis": "全文", "label": "supported"},
+        {"case": {"pair_id": "p2"}, "variant": "jev-v1", "status": "unverifiable",
+         "decision_basis": "無可用證據", "label": None},
+        {"case": {"pair_id": "p3"}, "variant": "jev-v1", "status": "api_error",
+         "decision_basis": None, "label": None},
+        {"case": {"pair_id": "p4"}, "variant": "jev-v1", "status": "identity_conflict",
+         "decision_basis": None, "label": None},
+    ]
+    counts = count_judgments(rows, "jev-v1", 6)
+    # 「配到錯的論文」（identity_conflict）和「模型呼叫失敗」（api_error）是兩種
+    # 失敗，各自一個數字，不可以併成「執行失敗」一格。
+    assert (counts.supported, counts.unverifiable) == (1, 1)
+    assert (counts.failed, counts.conflict, counts.not_run) == (1, 1, 2)
+    assert counts.title_only == 0
+
+
+def test_method_b_judged_on_the_title_alone_is_never_counted_as_a_decision():
+    """llm-direct 無證據時是 status=completed＋基礎為篇名；算進去就會讓兩條路徑的
+    判斷基礎不一樣，這是本專案一再出過的錯。"""
+    rows = [
+        {"case": {"pair_id": "p1"}, "variant": "llm-direct", "status": "completed",
+         "decision_basis": "篇名", "label": "unsupported"},
+    ]
+    counts = count_judgments(rows, "llm-direct", 1)
+    assert (counts.supported, counts.uncertain, counts.unsupported) == (0, 0, 0)
+    assert (counts.title_only, counts.pending, counts.not_run) == (1, 1, 0)
+
+
+def test_an_unknown_status_is_surfaced_rather_than_silently_passed_as_outstanding():
+    rows = [{"case": {"pair_id": "p1"}, "variant": "jev-v1", "status": "brand_new_status",
+             "decision_basis": None, "label": None}]
+    counts = count_judgments(rows, "jev-v1", 1)
+    assert (counts.unknown, counts.not_run) == (1, 0)
