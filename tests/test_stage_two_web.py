@@ -10,7 +10,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from scripts import stage_two
-from src.document_conversion import convert_document
+from src.document_conversion import convert_document, convert_pasted_paper
 from src.fulltext_sources import FullTextFetcher, FullTextResult, FullTextStatus, ManualUpload
 from src.handoff_bundle import build_handoff_bundle
 from src.schemas import EvidenceBasis
@@ -84,6 +84,19 @@ def test_replay_binds_original_to_saved_result_without_models(tmp_path):
     result["results"][0]["case"]["ref_raw"] = "Another article"
     with pytest.raises(ValueError, match="書目"):
         checked_replay(json.dumps(result).encode(), bundle)
+
+
+def test_website_batch_can_process_more_than_fifteen_pairs(tmp_path):
+    refs = " ".join(f'[{number}]' for number in range(1, 21))
+    bibliography = "\n".join(
+        f'[{number}] A. Writer, "Source title {number}," Journal, 2024.'
+        for number in range(1, 21)
+    )
+    converted = convert_pasted_paper(f"The study cites {refs}.\n\nReferences\n{bibliography}")
+    bundle = json.loads(build_handoff_bundle(converted, extract_whole_paper(converted)).to_json_bytes())
+    assert len(bundle["ready_pairs"]) == 20
+    result, _ = run_web_review(bundle, ("jev-v1",), 20, tmp_path, {}, simulated=True)
+    assert len({row["case"]["pair_id"] for row in result["results"]}) == 20
 
 
 @pytest.mark.parametrize(("supplied_doi", "expected_source"), [(DOI, "manual_upload"), ("10.5555/other", "automatic")])
