@@ -942,3 +942,102 @@ def test_reusing_a_failed_upload_does_not_repeat_the_reason():
 
     assert method_a == method_b
     assert method_b.note.count("沒能用") == 1
+
+
+# --- 解析層交接過來的後設資料（2026-11-30） ---
+
+def handoff_pair(**fields) -> CitationPair:
+    """一條只有原文、抽不出篇名的書目；PLOS 編號制就是這個樣子。"""
+
+    base = dict(pair_id="pair_0001", claim_text="A claim.", citation_marker="[1]",
+                ref_number=1,
+                ref_raw="1. Moore SA. A Genealogy of Open Access. Revue. 2017;(11).")
+    return CitationPair(**{**base, **fields})
+
+
+def test_metadata_from_the_parsing_layer_is_used() -> None:
+    """本層自己抽不到篇名，解析層給了就要用。
+
+    實測十篇 PDF，本層從攤平後的文字只抽得到 90／696 條篇名；解析層看得到版面，
+    抽得到的多很多。欄位傳不進來的話，他填了也等於沒填。
+    """
+
+    from src.reference_metadata import extract_reference_metadata
+    from src.source_evidence import _prefer_handoff_metadata
+
+    pair = handoff_pair(ref_title="A Genealogy of Open Access", ref_doi="10.4000/RFSIC.3220")
+    mine = extract_reference_metadata(pair.ref_raw)
+    meta, note = _prefer_handoff_metadata(mine, pair)
+
+    assert mine.title == ""                      # 本層抽不到，這是前提
+    assert meta.title == "A Genealogy of Open Access"
+    assert meta.doi == "10.4000/rfsic.3220"      # DOI 一律小寫，與本層一致
+    assert "後設資料" in note
+
+
+def test_nothing_changes_when_the_parsing_layer_sends_nothing() -> None:
+    """解析層還沒填之前，行為要與以前一模一樣，note 也不可以多一句。"""
+
+    from src.reference_metadata import extract_reference_metadata
+    from src.source_evidence import _prefer_handoff_metadata
+
+    pair = handoff_pair()
+    mine = extract_reference_metadata(pair.ref_raw)
+    meta, note = _prefer_handoff_metadata(mine, pair)
+
+    assert meta == mine
+    assert note == ""
+
+
+def test_a_disagreement_between_the_two_layers_is_written_down() -> None:
+    """採用解析層的值，但本層抽到的也要留著。
+
+    不一致通常代表其中一邊解析錯了；蓋掉不留痕跡，之後就查不出是誰錯。
+    """
+
+    from src.reference_metadata import extract_reference_metadata
+    from src.source_evidence import _prefer_handoff_metadata
+
+    pair = handoff_pair(
+        ref_raw="1. Author A. Title. Journal. 2017. https://doi.org/10.1111/jipb.12534",
+        ref_doi="10.4000/rfsic.3220")
+    meta, note = _prefer_handoff_metadata(extract_reference_metadata(pair.ref_raw), pair)
+
+    assert meta.doi == "10.4000/rfsic.3220"
+    assert "10.1111/jipb.12534" in note
+
+
+def test_a_truncated_url_from_the_parsing_layer_is_still_refused() -> None:
+    """解析層給的網址也可能是被切斷的殘段，一樣要過 url_identifies_work。
+
+    少了這關，假證據就從另一個入口進來了。
+    """
+
+    from src.reference_metadata import extract_reference_metadata
+    from src.source_evidence import _prefer_handoff_metadata
+
+    pair = handoff_pair(ref_url="https://doi.org/10")
+    meta, note = _prefer_handoff_metadata(extract_reference_metadata(pair.ref_raw), pair)
+
+    assert meta.url == ""
+    assert "指不到特定一篇" in note
+
+
+def test_resolve_actually_uses_the_handed_over_metadata() -> None:
+    """接線本身要有測試保護。
+
+    只測 ``_prefer_handoff_metadata`` 的話，``resolve()`` 裡那一行被拿掉也不會有人發現，
+    欄位又會回到「傳進來卻沒人用」的狀態——那正是這次要修的毛病。
+    """
+
+    fetcher, lookup = FakeFetcher(full_text_ok()), FakeLookup(abstract_ok())
+    handed = CitationPair(pair_id="p1", claim_text="A claim.", citation_marker="[1]",
+                          ref_number=1,
+                          ref_raw="1. Moore SA. A Genealogy of Open Access. Revue. 2017;(11).",
+                          ref_title="A Genealogy of Open Access",
+                          ref_doi="10.4000/rfsic.3220")
+
+    evidence = EvidenceResolver(fetcher, lookup).resolve(handed)
+
+    assert fetcher.seen == ["10.4000/rfsic.3220"]   # 真的拿解析層的 DOI 去查
+    assert "後設資料" in evidence.note

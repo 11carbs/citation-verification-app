@@ -185,6 +185,7 @@ if result is not None:
             if outcome.references:
                 st.dataframe([{
                     "ref ID": ref.ref_id, "參考文獻原文": ref.raw_text,
+                    "篇名": ref.title,
                     "年份": ref.year, "DOI": ref.doi,
                     "原文位置": format_locations(ref.source_locations),
                 } for ref in outcome.references], hide_index=True, width="stretch")
@@ -209,6 +210,7 @@ if result is not None:
                 column_config={
                     "引用陳述": st.column_config.TextColumn(width="large"),
                     "被引文獻": st.column_config.TextColumn(width="large"),
+                    "被引文獻篇名": st.column_config.TextColumn(width="large"),
                 },
             )
         if bundle is not None:

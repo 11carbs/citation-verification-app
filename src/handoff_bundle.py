@@ -138,6 +138,9 @@ def pairing_preview_rows(bundle: HandoffBundle) -> list[dict[str, str]]:
             "match_status": pair.match_status,
             "ref_id": pair.reference.ref_id if pair.reference else "",
             "ref_raw": pair.reference.raw_text if pair.reference else "",
+            "ref_title": pair.reference.title if pair.reference else "",
+            "ref_doi": pair.reference.doi if pair.reference else "",
+            "ref_url": pair.reference.url if pair.reference else "",
             "candidate_ref_ids": "; ".join(pair.candidate_ref_ids),
             "source_locations": "; ".join(
                 f"{location.locator}:line:{location.line_start}-{location.line_end}"
@@ -150,7 +153,8 @@ def pairing_preview_rows(bundle: HandoffBundle) -> list[dict[str, str]]:
 
 def pairing_preview_csv_bytes(bundle: HandoffBundle) -> bytes:
     fields = ("pair_id", "claim_id", "citation_marker", "claim_text", "match_status",
-              "ref_id", "ref_raw", "candidate_ref_ids", "source_locations", "error_message")
+              "ref_id", "ref_raw", "ref_title", "ref_doi", "ref_url",
+              "candidate_ref_ids", "source_locations", "error_message")
     output = StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
@@ -172,6 +176,8 @@ def whole_paper_result_rows(bundle: HandoffBundle) -> list[dict[str, str]]:
             "ref ID（系統）": ref_id,
             "原文編號": ref_id.removeprefix("ref_n_") if ref_id.startswith("ref_n_") else "",
             "被引文獻": row["ref_raw"],
+            "被引文獻篇名": row["ref_title"],
+            "被引文獻 DOI": row["ref_doi"],
             "錯誤狀態": row["error_message"],
             "來源狀態": "待查詢" if matched else "",
             "方法 A 摘要來源": "",

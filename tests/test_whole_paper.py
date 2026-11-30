@@ -37,6 +37,26 @@ The method uses two sources [1], [3]-[4]. Uncited background is ignored.
     assert "Uncited background" not in result.pairs[0].claim_text
 
 
+def test_page_top_citation_is_joined_to_unfinished_previous_page_sentence():
+    blocks = (
+        DocumentBlock("previous", "The quality of code impacts whether a paper is cited, as suggested on model",
+                      "page:1/block:1", 1, (200, 635, 570, 711)),
+        DocumentBlock("footer", "PLOS ONE | https://doi.org/10.1371/journal.pone.0311493",
+                      "page:1/block:2", 1, (36, 750, 576, 758)),
+        DocumentBlock("next", "papers [71]. More discussion follows.",
+                      "page:2/block:1", 2, (200, 77, 568, 100)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3, (200, 70, 300, 90)),
+        DocumentBlock("ref", "[71] Writer, 'A source,' 2024.",
+                      "page:3/block:2", 3, (200, 100, 500, 120)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "doc_test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].claim_text.startswith("The quality of code impacts")
+    assert result.pairs[0].claim_text.endswith("model papers [71].")
+    assert {location.page for location in result.pairs[0].source_locations} == {1, 2}
+
+
 def test_section_heading_inside_pdf_text_block_is_not_part_of_cited_claim():
     blocks = (
         DocumentBlock("body", "Background\nThe literature has grown [1].\nResults\nA second finding [1].",

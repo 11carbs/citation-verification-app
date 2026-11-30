@@ -1,0 +1,569 @@
+{
+  "document_id": "doc_dd233324c0dd2282",
+  "filename": "journal.pone.0322104.pdf",
+  "source_format": "pdf",
+  "references": [
+    {
+      "ref_id": "ref_n_1",
+      "raw_text": "1. Barone D. The fluid nature of literacy: a look at how the definition of literacy has changed, and what it means for today’s students. Lit Today. 2015;33(1):6–8.",
+      "title": "The fluid nature of literacy: a look at how the definition of literacy has changed, and what it means for today’s students",
+      "authors": [
+        "Barone"
+      ],
+      "year": "2015",
+      "doi": "",
+      "url": "",
+      "source_locations": [
+        {
+          "block_id": "block_0217",
+          "locator": "page:10/block:16",
+          "line_start": 1,
+          "line_end": 3,
+          "page": 10,
+          "bbox": [
+            36.0,
+            385.3036193847656,
+            550.7815551757812,
+            404.5116271972656
+          ]
+        }
+      ]
+    },
+    {
+      "ref_id": "ref_n_2",
+      "raw_text": "2. National Council of Teachers of English. Definition of literacy in a digital age. 2019. Available from: https://ncte.org/statement/nctes-definition-literacy-digital-age/.",
+      "title": "Definition of literacy in a digital age",
+      "authors": [
+        "National"
+      ],
+      "year": "2019",
+      "doi": "",
+      "url": "https://ncte.org/statement/nctes-definition-literacy-digital-age/",
+      "source_locations": [
+        {
+          "block_id": "block_0218",
+          "locator": "page:10/block:17",
+          "line_start": 1,
+          "line_end": 3,
+          "page": 10,
+          "bbox": [
+            36.0,
+            408.3036193847656,
+            496.80517578125,
+            427.5116271972656
+          ]
+        }
+      ]
+    },
+    {
+      "ref_id": "ref_n_3",
+      "raw_text": "3. Coners A, Matthies B, Vollenberg C, Koch J. Data skills for everyone! – an approach to assessing the integration of data literacy and data science competencies in higher education. J Stat Data Sci Educ. 2024;1:1–37.",
+      "title": "Data skills for everyone! – an approach to assessing the integration of data literacy and data science competencies in higher education",
+      "authors": [
+        "Coners"
+      ],
+      "year": "2024",
+      "doi": "",
+      "url": "",
+      "source_locations": [
+        {
+          "block_id": "block_0219",
+          "locator": "page:10/block:18",
+          "line_start": 1,
+          "line_end": 3,
+          "page": 10,
+          "bbox": [
+            36.0,
+            431.3036193847656,
+            572.2550659179688,
+            450.5116271972656
+          ]
+        }
+      ]
+    },
+    {
+      "ref_id": "ref_n_4",
+      "raw_text": "4. Burress T, Mann E, Neville T. Exploring data literacy via a librarian-faculty learning community: a case study. J Acad Librariansh. 2020;46(1):102076.",
+      "title": "Exploring data literacy via a librarian-faculty learning community: a case study",
+      "authors": [
+        "Burress"
+      ],
+      "year": "2020",
+      "doi": "",
+      "url": "",
+      "source_locations": [
+        {
+          "block_id": "block_0220",
+          "locator": "page:10/block:19",
+          "line_start": 1,
+          "line_end": 3,
+          "page": 10,
+          "bbox": [
+            36.0,
+            454.3036193847656,
+            509.94952392578125,
+            473.5116271972656
+          ]
+        }
+      ]
+    },
+    {
+      "ref_id": "ref_n_5",
+      "raw_text": "5. Shah J, Bather JR, Chen Y, Kaul S, Dias JJ, Goodman MS. Increasing interest in data literacy: the quantitative public health data literacy training program. J Stat Data Sci Educ. 2024:1–13. https://doi.org/10.1080/26939169.2024.2351559",
+      "title": "Increasing interest in data literacy: the quantitative public health data literacy training program",
+      "authors": [
+        "Shah"
+      ],
+      "year": "",
+      "doi": "10.1080/26939169.2024.2351559",
+      "url": "https://doi.org/10.1080/26939169.2024.2351559",
+      "source_locations": [
+        {
+          "block_id": "block_0221",
+          "locator": "page:10/block:20",
+          "line_start": 1,
+          "line_end": 3,
+          "page": 10,
+          "bbox": [
+            36.0,
+            477.3036193847656,
+            568.83984375,
+            496.5116271972656
+          ]
+        }
+      ]
+    },
+    {
+      "ref_id": "ref_n_6",
+      "raw_text": "6. Vogt J, Voigt T, Nowak A, Pawlowski JM. Development of a job advertisement analysis for assessing data science competencies. Data Sci J. 2023;22. https://doi.org/10.5334/dsj-2023-033",
+      "title": "Development of a job advertisement analysis for assessing data science competencies",
+      "authors": [
+        "Vogt"
+      ],
+      "year": "2023",
+      "doi": "10.5334/dsj-2023-033",
+      "url": "https://doi.org/10.5334/dsj-2023-033",
+      "source_locations": [
+        {
+          "block_id": "block_0222",
+          "locator": "page:10/block:21",
+          "line_start": 1,
+          "line_end": 3,
+          "page": 10,
+          "bbox": [
+            36.0,
+            500.3036193847656,
+            554.2879028320312,
+            519.5115966796875
+          ]
+        }
+      ]
+    }
+  ],
+  "ready_pairs": [
+    {
+      "document_id": "doc_dd233324c0dd2282",
+      "claim_id": "claim_0001",
+      "pair_id": "pair_0001",
+      "citation_group_id": "claim_0001",
+      "claim_text": "Data literacy is a dynamic and evolving form of literacy and highly socially situated concept [1].",
+      "context": "Data is now part of our everyday lives. As we contend with data’s impact on the nature of communication and knowledge, data literacy has emerged as an essen­ tial skill everyone requires in their personal and professional lives. Data literacy is a dynamic and evolving form of literacy and highly socially situated concept [1]. Liter­ acy itself, indeed, is understood as “a collection of communicative and sociocultural practices shared among communities,” [2] and it continues to develop along with societal and technological shifts. This evolution has introduced terms like “information literacy,” “media literacy,” “computer literacy,” and “digital literacy” into our vocab­ ulary, reflecting new demands and advancements. As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "citation_marker": "[1]",
+      "block_ids": [
+        "block_0018"
+      ],
+      "match_status": "matched",
+      "reference": {
+        "ref_id": "ref_n_1",
+        "raw_text": "1. Barone D. The fluid nature of literacy: a look at how the definition of literacy has changed, and what it means for today’s students. Lit Today. 2015;33(1):6–8.",
+        "title": "The fluid nature of literacy: a look at how the definition of literacy has changed, and what it means for today’s students",
+        "authors": [
+          "Barone"
+        ],
+        "year": "2015",
+        "doi": "",
+        "url": "",
+        "source_locations": [
+          {
+            "block_id": "block_0217",
+            "locator": "page:10/block:16",
+            "line_start": 1,
+            "line_end": 3,
+            "page": 10,
+            "bbox": [
+              36.0,
+              385.3036193847656,
+              550.7815551757812,
+              404.5116271972656
+            ]
+          }
+        ]
+      },
+      "candidate_ref_ids": [],
+      "error_message": "",
+      "source_locations": [
+        {
+          "block_id": "block_0018",
+          "locator": "page:1/block:19",
+          "line_start": 3,
+          "line_end": 4,
+          "page": 1,
+          "bbox": [
+            197.99989318847656,
+            578.0880126953125,
+            577.9688720703125,
+            701.427978515625
+          ]
+        }
+      ],
+      "paragraph_char_start": 229,
+      "paragraph_char_end": 327,
+      "schema_version": "citation-handoff.v1"
+    },
+    {
+      "document_id": "doc_dd233324c0dd2282",
+      "claim_id": "claim_0002",
+      "pair_id": "pair_0002",
+      "citation_group_id": "claim_0002",
+      "claim_text": "Liter­ acy itself, indeed, is understood as “a collection of communicative and sociocultural practices shared among communities,” [2] and it continues to develop along with societal and technological shifts.",
+      "context": "Data is now part of our everyday lives. As we contend with data’s impact on the nature of communication and knowledge, data literacy has emerged as an essen­ tial skill everyone requires in their personal and professional lives. Data literacy is a dynamic and evolving form of literacy and highly socially situated concept [1]. Liter­ acy itself, indeed, is understood as “a collection of communicative and sociocultural practices shared among communities,” [2] and it continues to develop along with societal and technological shifts. This evolution has introduced terms like “information literacy,” “media literacy,” “computer literacy,” and “digital literacy” into our vocab­ ulary, reflecting new demands and advancements. As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "citation_marker": "[2]",
+      "block_ids": [
+        "block_0018"
+      ],
+      "match_status": "matched",
+      "reference": {
+        "ref_id": "ref_n_2",
+        "raw_text": "2. National Council of Teachers of English. Definition of literacy in a digital age. 2019. Available from: https://ncte.org/statement/nctes-definition-literacy-digital-age/.",
+        "title": "Definition of literacy in a digital age",
+        "authors": [
+          "National"
+        ],
+        "year": "2019",
+        "doi": "",
+        "url": "https://ncte.org/statement/nctes-definition-literacy-digital-age/",
+        "source_locations": [
+          {
+            "block_id": "block_0218",
+            "locator": "page:10/block:17",
+            "line_start": 1,
+            "line_end": 3,
+            "page": 10,
+            "bbox": [
+              36.0,
+              408.3036193847656,
+              496.80517578125,
+              427.5116271972656
+            ]
+          }
+        ]
+      },
+      "candidate_ref_ids": [],
+      "error_message": "",
+      "source_locations": [
+        {
+          "block_id": "block_0018",
+          "locator": "page:1/block:19",
+          "line_start": 4,
+          "line_end": 7,
+          "page": 1,
+          "bbox": [
+            197.99989318847656,
+            578.0880126953125,
+            577.9688720703125,
+            701.427978515625
+          ]
+        }
+      ],
+      "paragraph_char_start": 328,
+      "paragraph_char_end": 535,
+      "schema_version": "citation-handoff.v1"
+    },
+    {
+      "document_id": "doc_dd233324c0dd2282",
+      "claim_id": "claim_0003",
+      "pair_id": "pair_0003",
+      "citation_group_id": "claim_0003",
+      "claim_text": "As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "context": "Data is now part of our everyday lives. As we contend with data’s impact on the nature of communication and knowledge, data literacy has emerged as an essen­ tial skill everyone requires in their personal and professional lives. Data literacy is a dynamic and evolving form of literacy and highly socially situated concept [1]. Liter­ acy itself, indeed, is understood as “a collection of communicative and sociocultural practices shared among communities,” [2] and it continues to develop along with societal and technological shifts. This evolution has introduced terms like “information literacy,” “media literacy,” “computer literacy,” and “digital literacy” into our vocab­ ulary, reflecting new demands and advancements. As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "citation_marker": "[3–5]",
+      "block_ids": [
+        "block_0018",
+        "block_0021"
+      ],
+      "match_status": "matched",
+      "reference": {
+        "ref_id": "ref_n_3",
+        "raw_text": "3. Coners A, Matthies B, Vollenberg C, Koch J. Data skills for everyone! – an approach to assessing the integration of data literacy and data science competencies in higher education. J Stat Data Sci Educ. 2024;1:1–37.",
+        "title": "Data skills for everyone! – an approach to assessing the integration of data literacy and data science competencies in higher education",
+        "authors": [
+          "Coners"
+        ],
+        "year": "2024",
+        "doi": "",
+        "url": "",
+        "source_locations": [
+          {
+            "block_id": "block_0219",
+            "locator": "page:10/block:18",
+            "line_start": 1,
+            "line_end": 3,
+            "page": 10,
+            "bbox": [
+              36.0,
+              431.3036193847656,
+              572.2550659179688,
+              450.5116271972656
+            ]
+          }
+        ]
+      },
+      "candidate_ref_ids": [],
+      "error_message": "",
+      "source_locations": [
+        {
+          "block_id": "block_0018",
+          "locator": "page:1/block:19",
+          "line_start": 9,
+          "line_end": 9,
+          "page": 1,
+          "bbox": [
+            197.99989318847656,
+            578.0880126953125,
+            577.9688720703125,
+            701.427978515625
+          ]
+        },
+        {
+          "block_id": "block_0021",
+          "locator": "page:2/block:1",
+          "line_start": 1,
+          "line_end": 2,
+          "page": 2,
+          "bbox": [
+            201.83999633789062,
+            95.36959838867188,
+            578.1199340820312,
+            120.70960235595703
+          ]
+        }
+      ],
+      "paragraph_char_start": 727,
+      "paragraph_char_end": 922,
+      "schema_version": "citation-handoff.v1"
+    },
+    {
+      "document_id": "doc_dd233324c0dd2282",
+      "claim_id": "claim_0003",
+      "pair_id": "pair_0004",
+      "citation_group_id": "claim_0003",
+      "claim_text": "As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "context": "Data is now part of our everyday lives. As we contend with data’s impact on the nature of communication and knowledge, data literacy has emerged as an essen­ tial skill everyone requires in their personal and professional lives. Data literacy is a dynamic and evolving form of literacy and highly socially situated concept [1]. Liter­ acy itself, indeed, is understood as “a collection of communicative and sociocultural practices shared among communities,” [2] and it continues to develop along with societal and technological shifts. This evolution has introduced terms like “information literacy,” “media literacy,” “computer literacy,” and “digital literacy” into our vocab­ ulary, reflecting new demands and advancements. As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "citation_marker": "[3–5]",
+      "block_ids": [
+        "block_0018",
+        "block_0021"
+      ],
+      "match_status": "matched",
+      "reference": {
+        "ref_id": "ref_n_4",
+        "raw_text": "4. Burress T, Mann E, Neville T. Exploring data literacy via a librarian-faculty learning community: a case study. J Acad Librariansh. 2020;46(1):102076.",
+        "title": "Exploring data literacy via a librarian-faculty learning community: a case study",
+        "authors": [
+          "Burress"
+        ],
+        "year": "2020",
+        "doi": "",
+        "url": "",
+        "source_locations": [
+          {
+            "block_id": "block_0220",
+            "locator": "page:10/block:19",
+            "line_start": 1,
+            "line_end": 3,
+            "page": 10,
+            "bbox": [
+              36.0,
+              454.3036193847656,
+              509.94952392578125,
+              473.5116271972656
+            ]
+          }
+        ]
+      },
+      "candidate_ref_ids": [],
+      "error_message": "",
+      "source_locations": [
+        {
+          "block_id": "block_0018",
+          "locator": "page:1/block:19",
+          "line_start": 9,
+          "line_end": 9,
+          "page": 1,
+          "bbox": [
+            197.99989318847656,
+            578.0880126953125,
+            577.9688720703125,
+            701.427978515625
+          ]
+        },
+        {
+          "block_id": "block_0021",
+          "locator": "page:2/block:1",
+          "line_start": 1,
+          "line_end": 2,
+          "page": 2,
+          "bbox": [
+            201.83999633789062,
+            95.36959838867188,
+            578.1199340820312,
+            120.70960235595703
+          ]
+        }
+      ],
+      "paragraph_char_start": 727,
+      "paragraph_char_end": 922,
+      "schema_version": "citation-handoff.v1"
+    },
+    {
+      "document_id": "doc_dd233324c0dd2282",
+      "claim_id": "claim_0003",
+      "pair_id": "pair_0005",
+      "citation_group_id": "claim_0003",
+      "claim_text": "As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "context": "Data is now part of our everyday lives. As we contend with data’s impact on the nature of communication and knowledge, data literacy has emerged as an essen­ tial skill everyone requires in their personal and professional lives. Data literacy is a dynamic and evolving form of literacy and highly socially situated concept [1]. Liter­ acy itself, indeed, is understood as “a collection of communicative and sociocultural practices shared among communities,” [2] and it continues to develop along with societal and technological shifts. This evolution has introduced terms like “information literacy,” “media literacy,” “computer literacy,” and “digital literacy” into our vocab­ ulary, reflecting new demands and advancements. As a natural extension of these concepts, data literacy has recently gained significant attention across various fields, including education, information science, public health, and others [3–5].",
+      "citation_marker": "[3–5]",
+      "block_ids": [
+        "block_0018",
+        "block_0021"
+      ],
+      "match_status": "matched",
+      "reference": {
+        "ref_id": "ref_n_5",
+        "raw_text": "5. Shah J, Bather JR, Chen Y, Kaul S, Dias JJ, Goodman MS. Increasing interest in data literacy: the quantitative public health data literacy training program. J Stat Data Sci Educ. 2024:1–13. https://doi.org/10.1080/26939169.2024.2351559",
+        "title": "Increasing interest in data literacy: the quantitative public health data literacy training program",
+        "authors": [
+          "Shah"
+        ],
+        "year": "",
+        "doi": "10.1080/26939169.2024.2351559",
+        "url": "https://doi.org/10.1080/26939169.2024.2351559",
+        "source_locations": [
+          {
+            "block_id": "block_0221",
+            "locator": "page:10/block:20",
+            "line_start": 1,
+            "line_end": 3,
+            "page": 10,
+            "bbox": [
+              36.0,
+              477.3036193847656,
+              568.83984375,
+              496.5116271972656
+            ]
+          }
+        ]
+      },
+      "candidate_ref_ids": [],
+      "error_message": "",
+      "source_locations": [
+        {
+          "block_id": "block_0018",
+          "locator": "page:1/block:19",
+          "line_start": 9,
+          "line_end": 9,
+          "page": 1,
+          "bbox": [
+            197.99989318847656,
+            578.0880126953125,
+            577.9688720703125,
+            701.427978515625
+          ]
+        },
+        {
+          "block_id": "block_0021",
+          "locator": "page:2/block:1",
+          "line_start": 1,
+          "line_end": 2,
+          "page": 2,
+          "bbox": [
+            201.83999633789062,
+            95.36959838867188,
+            578.1199340820312,
+            120.70960235595703
+          ]
+        }
+      ],
+      "paragraph_char_start": 727,
+      "paragraph_char_end": 922,
+      "schema_version": "citation-handoff.v1"
+    },
+    {
+      "document_id": "doc_dd233324c0dd2282",
+      "claim_id": "claim_0004",
+      "pair_id": "pair_0006",
+      "citation_group_id": "claim_0004",
+      "claim_text": "As workplaces become more data-oriented and AI-driven, data literacy is expected to be one of the most in-demand skills [6,7].",
+      "context": "In an era witnessing unprecedented data growth, developing data literacy has become critical in higher education, where teaching and research increasingly rely on data-intensive practices. Higher education, especially in four-year institutions, faces growing pressure to prioritize data literacy because of its benefits in a com­ petitive labor market. As workplaces become more data-oriented and AI-driven, data literacy is expected to be one of the most in-demand skills [6,7]. Preparing students with this competency is vital for their workforce transition. Many institutions have taken steps to integrate data literacy into their curricula to address this need. These efforts include establishing dedicated data science departments, introducing data-­related majors, offering undergraduate elective courses on data literacy, and expanding library programs to teach data literacy alongside traditional information lit­ eracy [8–10]. Such initiative aims to equip students with the skills they need to thrive in a data-driven world.",
+      "citation_marker": "[6,7]",
+      "block_ids": [
+        "block_0022"
+      ],
+      "match_status": "matched",
+      "reference": {
+        "ref_id": "ref_n_6",
+        "raw_text": "6. Vogt J, Voigt T, Nowak A, Pawlowski JM. Development of a job advertisement analysis for assessing data science competencies. Data Sci J. 2023;22. https://doi.org/10.5334/dsj-2023-033",
+        "title": "Development of a job advertisement analysis for assessing data science competencies",
+        "authors": [
+          "Vogt"
+        ],
+        "year": "2023",
+        "doi": "10.5334/dsj-2023-033",
+        "url": "https://doi.org/10.5334/dsj-2023-033",
+        "source_locations": [
+          {
+            "block_id": "block_0222",
+            "locator": "page:10/block:21",
+            "line_start": 1,
+            "line_end": 3,
+            "page": 10,
+            "bbox": [
+              36.0,
+              500.3036193847656,
+              554.2879028320312,
+              519.5115966796875
+            ]
+          }
+        ]
+      },
+      "candidate_ref_ids": [],
+      "error_message": "",
+      "source_locations": [
+        {
+          "block_id": "block_0022",
+          "locator": "page:2/block:2",
+          "line_start": 5,
+          "line_end": 6,
+          "page": 2,
+          "bbox": [
+            201.83999633789062,
+            123.36959838867188,
+            576.4599609375,
+            302.7095947265625
+          ]
+        }
+      ],
+      "paragraph_char_start": 353,
+      "paragraph_char_end": 479,
+      "schema_version": "citation-handoff.v1"
+    }
+  ],
+  "review_pairs": [],
+  "issues": [
+    {
+      "code": "TABLE_BLOCKS_EXCLUDED",
+      "message": "已排除 114 個表格文字區塊，避免將資料集範例當成本文引用。"
+    }
+  ],
+  "schema_version": "citation-batch.v1"
+}

@@ -39,7 +39,7 @@ from src.fulltext_sources import (
 from src.reference_lookup import ReferenceLookupAdapter
 from src.reference_matching import MatchDecision, match_reference
 from src.reference_metadata import (
-    ReferenceMetadata, extract_reference_metadata, reference_cache_key,
+    ReferenceMetadata, extract_reference_metadata, reference_cache_key, url_identifies_work,
 )
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
 
@@ -180,7 +180,8 @@ class EvidenceResolver:
         ), note
 
     def resolve(self, pair: CitationPair) -> SourceEvidence:
-        meta = extract_reference_metadata(pair.ref_raw)
+        meta, handoff_note = _prefer_handoff_metadata(
+            extract_reference_metadata(pair.ref_raw), pair)
         # 手動上傳要在任何一次外部請求**之前**處理完。擺在後面的話，光是書目比對
         # 就已經打出去了，「有上傳就不連網」等於沒做到，額度也白花。
         # 這一份的鍵用整條書目原文，不是 ref 編號：同一條書目出現在兩個編號時，
@@ -222,6 +223,8 @@ class EvidenceResolver:
         full = self._fetch_full_text(meta)
         if full.ok:
             note = f"全文：{full.status.value}" + (f"（{full.note}）" if full.note else "")
+            if handoff_note:
+                note = handoff_note + "；" + note
             if manual_note:
                 note = manual_note + "；" + note
             if match_note:
@@ -240,6 +243,8 @@ class EvidenceResolver:
         # 再去查一次只會多花請求，而丟掉會讓這一列變成「無法查核」。
         if full.status is FullTextStatus.ABSTRACT_PAGE_ONLY and full.markdown.strip():
             notes = [f"全文：{full.status.value}" + (f"（{full.note}）" if full.note else "")]
+            if handoff_note:
+                notes.insert(0, handoff_note)
             if manual_note:
                 notes.insert(0, manual_note)
             if match_note:
@@ -254,6 +259,8 @@ class EvidenceResolver:
 
         reference = self._lookup_abstract(pair)
         notes = [_combined_note(full, reference)]
+        if handoff_note:
+            notes.insert(0, handoff_note)
         if manual_note:
             notes.insert(0, manual_note)
         if match_note:
@@ -370,3 +377,44 @@ def _reused(evidence: SourceEvidence, ref_number: int, *, extra_note: str = "") 
     if reference is not None and reference.ref_number == evidence.ref_number:
         reference = replace(reference, ref_number=ref_number)
     return replace(evidence, ref_number=ref_number, reference=reference, note=note, reused=True)
+
+
+def _prefer_handoff_metadata(meta: ReferenceMetadata,
+                             pair: CitationPair) -> tuple[ReferenceMetadata, str]:
+    """解析層已經給的 title／doi／url 優先於本層自己從原文抽的。
+
+    理由是資訊量不對等：解析層看得到版面（區塊、頁碼、bbox），本層拿到的是攤平後的
+    文字，斷行變空白、頁尾混進來，抽出來的品質一定比較差。2026-11-30 實測十篇真實
+    PDF，本層自己抽：696 條裡只有 90 條抽得到篇名（PMLR 271 條只有 1 條）。
+
+    三件事一定要做到：
+
+    - **沒給就完全不動。** 解析層還沒填之前，行為與以前一模一樣
+    - **兩邊不一致要記下來。** 採用解析層的值，但把本層抽到的也寫進 note。
+      不一致通常代表其中一邊解析錯了，蓋掉不留痕跡就查不出來
+    - **網址一樣要過 ``url_identifies_work``。** 解析層給的也可能是被切斷的殘段，
+      不檢查就會讓假證據從另一個入口進來
+    """
+
+    taken: list[str] = []
+    changed: dict[str, str] = {}
+    for field, handed in (("doi", pair.ref_doi), ("title", pair.ref_title), ("url", pair.ref_url)):
+        value = " ".join((handed or "").split())
+        if not value:
+            continue
+        if field == "doi":
+            value = value.casefold()
+        if field == "url" and not url_identifies_work(value):
+            taken.append(f"{field} 指不到特定一篇，不採用")
+            continue
+        mine = getattr(meta, field)
+        if mine and mine != value:
+            taken.append(f"{field} 用解析層的（本層抽到的是 {mine}）")
+        else:
+            taken.append(f"{field} 用解析層的")
+        changed[field] = value
+    if not taken:
+        return meta, ""
+    # 判斷的是 taken 不是 changed：「給了但不採用」沒有改到任何欄位，卻一樣要講出來。
+    # 只看 changed 的話，拒絕採用會變成無聲的。
+    return (replace(meta, **changed) if changed else meta), "後設資料：" + "、".join(taken)
