@@ -264,6 +264,24 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
     return rows, "jev"
 
 
+def _store_paper(name, file_id, outcome, bundle, error) -> None:
+    """把一次擷取的結果一次寫完。
+
+    ⚠️ 包含 ``paper_file_id`` 這個「這個檔案處理過了」的記號。**一定要等事情做完
+    才寫**：先寫記號再做事的話，只要那次 script run 中途被取消（Streamlit 在收到
+    新的 rerun 時會把進行中的那次砍掉），記號留著、結果沒寫進去，之後每一次
+    rerun 都會因為記號相符而跳過重試，畫面就永遠停在「收到檔案但沒有擷取結果」。
+    """
+
+    st.session_state.paper_name = name
+    st.session_state.paper_file_id = file_id
+    st.session_state.paper_extraction = outcome
+    st.session_state.paper_bundle = bundle
+    st.session_state.paper_error = error
+    # 換了論文就不可以留著上一篇的查核結果，否則結果區會把別篇的配對當成這一篇的。
+    st.session_state.paper_review = None
+
+
 def extract_uploaded_paper(item) -> None:
     """上傳後立刻轉檔、擷取引用與參考文獻，結果放進 session state。
 
@@ -271,28 +289,22 @@ def extract_uploaded_paper(item) -> None:
     別篇論文的引用當成這一篇的。
     """
 
-    st.session_state.paper_name = item.name
-    st.session_state.paper_file_id = getattr(item, "file_id", "") or item.name
-    # 失敗也要清掉上一篇的查核結果。只清擷取結果的話，下面的結果區會用舊的
-    # paper_review 配上 None 的 bundle，先印出「新檔名 · 舊筆數」再整頁爆掉。
-    st.session_state.paper_review = None
+    file_id = getattr(item, "file_id", "") or item.name
     try:
-        converted = convert_document(item.getvalue(), item.name)
-        outcome = extract_whole_paper(converted)
-        bundle = build_handoff_bundle(converted, outcome)
+        with st.spinner("正在擷取引用與參考文獻，請稍候。"):
+            converted = convert_document(item.getvalue(), item.name)
+            outcome = extract_whole_paper(converted)
+            bundle = build_handoff_bundle(converted, outcome)
     except Exception as error:
         # 這裡攔所有例外，而且一定要留下講得出口的訊息。只攔幾種已知型別、或把
         # 空字串寫進 paper_error 的話，畫面會變成「沒有擷取結果、沒有錯誤訊息、
         # 按鈕按不下去」，使用者完全看不出發生什麼事。
         code = getattr(error, "code", "")
         detail = str(error).strip() or "沒有附帶訊息"
-        st.session_state.paper_extraction = None
-        st.session_state.paper_bundle = None
-        st.session_state.paper_error = f"{detail}（{type(error).__name__}{'：' + code if code else ''}）"
+        _store_paper(item.name, file_id, None, None,
+                     f"{detail}（{type(error).__name__}{'：' + code if code else ''}）")
         return
-    st.session_state.paper_extraction = outcome
-    st.session_state.paper_bundle = bundle
-    st.session_state.paper_error = ""
+    _store_paper(item.name, file_id, outcome, bundle, "")
 
 
 def run_pasted_review() -> None:
