@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import platform
 import sqlite3
+import threading
 import time
 
 from src.schemas import EvidenceBasis
@@ -23,9 +24,17 @@ from src.stage_two_models import BudgetExhausted, VARIANTS, prompt_manifest
 
 
 class Checkpoint:
+    """進度檔。同時處理多筆配對時，所有讀寫都走同一把鎖。
+
+    sqlite3 的連線預設只允許建立它的那個執行緒使用，而且同一條連線上的交易
+    不可以交錯。這裡改成 ``check_same_thread=False`` 並自己用一把 ``RLock``
+    把每個方法包起來：單執行緒時這把鎖從不競爭，行為與之前完全相同。
+    """
+
     def __init__(self, output: Path, manifest: dict) -> None:
         self.simulated = bool(manifest.get("simulated"))
-        self.db = sqlite3.connect(output / "checkpoint.sqlite3")
+        self._lock = threading.RLock()
+        self.db = sqlite3.connect(output / "checkpoint.sqlite3", check_same_thread=False)
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS run (id INTEGER PRIMARY KEY CHECK(id=1), spec TEXT NOT NULL)")
             self.db.execute(
@@ -45,19 +54,21 @@ class Checkpoint:
             raise ValueError("批次版本不同，請指定新的輸出目錄。差異欄位：" + "、".join(changed))
 
     def close(self) -> None:
-        self.db.close()
+        with self._lock:
+            self.db.close()
 
     def read(self, key: tuple[str, str], step: str) -> dict | None:
-        row = self.db.execute(
-            "SELECT data FROM records WHERE document=? AND pair=? AND step=?", (*key, step),
-        ).fetchone()
+        with self._lock:
+            row = self.db.execute(
+                "SELECT data FROM records WHERE document=? AND pair=? AND step=?", (*key, step),
+            ).fetchone()
         return json.loads(row[0]) if row else None
 
     def write(self, key: tuple[str, str], step: str, data: dict) -> None:
         data = audit_json(data)
         model_result = data if step == "q1" else data.get("model_result")
         audit = model_result.get("api") if model_result else None
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)", (*key, step, canonical(data)))
             if audit and audit.get("trace_id"):
                 self.db.execute("INSERT OR IGNORE INTO calls VALUES (?, ?)", (audit["trace_id"], canonical({
@@ -65,39 +76,49 @@ class Checkpoint:
                 })))
 
     def add_session(self, seconds: float, reused_steps: int = 0) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("INSERT INTO sessions VALUES (?, ?)", (seconds, reused_steps))
 
     def hold_predictions(self, item: InputCase, variants: tuple[str, ...], reference: dict, error: str) -> None:
-        """Invalidate every method for a known conflict without deleting model history."""
+        """Invalidate every method for a known conflict without deleting model history.
+
+        整段在同一把鎖內完成：讀出舊結果與寫回「暫停」之間若被其他執行緒插入
+        新的判斷結果，那一筆就會留在原處而沒有被一起作廢。
+        """
         key = item.case.key
-        evidence = (self.read(key, "evidence") or {}).get("evidence")
-        q1 = self.read(key, "q1")
-        records = []
-        for variant in variants:
-            previous = self.read(key, variant) or {}
-            records.append((*key, variant, canonical(audit_json({
-                "case": asdict(item.case), "variant": variant, "status": "identity_conflict",
-                "label": None, "error": error, "reference": reference, "q1": q1,
-                "evidence": evidence if variant.startswith("jev-") else None,
-                "decision_basis": None, "evidence_id": None, "model_result": None,
-                "superseded_model_result": previous.get("model_result") or previous.get("superseded_model_result"),
-            }))))
-        with self.db:
-            self.db.executemany("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)", records)
+        with self._lock:
+            evidence = (self.read(key, "evidence") or {}).get("evidence")
+            q1 = self.read(key, "q1")
+            records = []
+            for variant in variants:
+                previous = self.read(key, variant) or {}
+                records.append((*key, variant, canonical(audit_json({
+                    "case": asdict(item.case), "variant": variant, "status": "identity_conflict",
+                    "label": None, "error": error, "reference": reference, "q1": q1,
+                    "evidence": evidence if variant.startswith("jev-") else None,
+                    "decision_basis": None, "evidence_id": None, "model_result": None,
+                    "superseded_model_result": previous.get("model_result") or previous.get("superseded_model_result"),
+                }))))
+            with self.db:
+                self.db.executemany("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)", records)
 
     def saved_steps(self) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+        with self._lock:
+            return self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
 
     def resume_summary(self) -> dict:
-        count, steps = self.db.execute("SELECT COUNT(*), COALESCE(SUM(reused_steps), 0) FROM sessions").fetchone()
+        with self._lock:
+            count, steps = self.db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(reused_steps), 0) FROM sessions").fetchone()
         return {"sessions": count, "steps_present_at_session_start": steps}
 
     def calls(self) -> list[dict]:
-        return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM calls ORDER BY rowid")]
+        with self._lock:
+            return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM calls ORDER BY rowid")]
 
     def active_seconds(self) -> float:
-        return self.db.execute("SELECT COALESCE(SUM(seconds), 0) FROM sessions").fetchone()[0]
+        with self._lock:
+            return self.db.execute("SELECT COALESCE(SUM(seconds), 0) FROM sessions").fetchone()[0]
 
 
 def _runtime() -> dict:
