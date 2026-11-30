@@ -12,6 +12,7 @@ import re
 from src.citation_parser import CitationParseError, extract_citation_groups, split_claim_segments
 from src.document_conversion import ConvertedDocument, _pdf_keep_hyphen
 from src.document_handoff import CitationHandoff, ReferenceCandidate, SourceLocation
+from src.reference_title import extract_reference_title
 
 
 @dataclass(frozen=True)
@@ -255,15 +256,22 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     for index, paragraph in enumerate(paragraphs):
         last = paragraph.lines[-1]
         hyphenated = paragraph.text.endswith("-")
-        if (not last.bbox or last.page is None or last.bbox[3] < 700
-                or not (hyphenated or re.search(
-                    r"\b(?:are|is|were|was|with|and|of|to|the|for)\s*$",
-                    paragraph.text, re.I))):
+        grammatical = bool(re.search(
+            r"\b(?:are|is|were|was|with|and|of|to|the|for)\s*$",
+            paragraph.text, re.I))
+        top_of_page = bool(last.bbox and last.bbox[3] >= 680)
+        if (not last.bbox or last.page is None or last.bbox[3] < 680
+                or re.search(r"[.!?。！？]\s*$", paragraph.text)
+                or not (hyphenated or grammatical or top_of_page)):
             continue
         next_page = last.page + 1
         continuation = next((j for j in range(index + 1, len(paragraphs))
                              if j not in remove
                              and paragraphs[j].lines[0].page == next_page
+                             and (hyphenated or grammatical or (
+                                 paragraphs[j].lines[0].bbox
+                                 and paragraphs[j].lines[0].bbox[1] < 140
+                                 and abs(paragraphs[j].lines[0].bbox[0] - last.bbox[0]) < 35))
                              and len(paragraphs[j].text) > 20
                              and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)), None)
         if continuation is None:
@@ -335,6 +343,7 @@ def _reference(raw: str, ref_id: str, locations: tuple[SourceLocation, ...],
     url_match = _URL.search(raw)
     return ReferenceCandidate(
         ref_id=ref_id, raw_text=raw,
+        title=extract_reference_title(raw, ref_id=ref_id, year=year),
         authors=(_acl_authors(author_prefix) if acl else _authors(author_prefix)) if author_prefix else (),
         year=year, doi=doi_match.group().rstrip(".,)") if doi_match else "",
         url=url_match.group().rstrip(".,)") if url_match else "",
@@ -344,13 +353,23 @@ def _reference(raw: str, ref_id: str, locations: tuple[SourceLocation, ...],
 
 def _repair_pdf_reference_url_gaps(raw: str) -> str:
     """Join URL fragments separated only by PDF line breaks."""
-    raw = re.sub(r"\b10\.\s+(?=\d{4,9}/)", "10.", raw)
+    raw = re.sub(r"\b10\s*\.\s*(?=\d{4,9}/)", "10.", raw)
     raw = re.sub(r"(\b10\.\d{4,9}/)\s+(?=[A-Za-z0-9])", r"\1", raw)
+    # PDF sometimes inserts a space inside a numeric DOI component, including
+    # the publisher item ID (1093740 4.2016) or the final three digits.
+    raw = re.sub(r"(\b10\.\d{4,9}/[^\s,;]*\d)\s+(?=\d{1,6}\.)", r"\1", raw)
+    raw = re.sub(r"(\b10\.\d{4,9}/[^\s,;]*\.\d{3})\s+(?=\d{3}(?:\b|$))", r"\1", raw)
     # A line can wrap immediately after a DOI dot.  Require a continuation
     # shape so a final DOI period is not joined to ordinary prose or PMID.
     raw = re.sub(
         r"(\b10\.\d{4,9}/[^\s,;]*\.)\s+"
-        r"(?=(?:\d{5,}(?!\d)|[a-z][a-z0-9-]*\.[A-Za-z0-9]))",
+        r"(?=(?:\d{5,}(?!\d)|\d{4}\.[A-Za-z0-9]|[a-z][a-z0-9-]*\.\s*[A-Za-z0-9]))",
+        r"\1", raw,
+    )
+    # A DOI can contain more than one spaced dot (j. jbusres. 2017.12.043).
+    raw = re.sub(
+        r"(\b10\.\d{4,9}/[^\s,;]*\.)\s+"
+        r"(?=(?:\d{5,}(?!\d)|\d{4}\.[A-Za-z0-9]|[a-z][a-z0-9-]*\.\s*[A-Za-z0-9]))",
         r"\1", raw,
     )
     raw = re.sub(r"\bhtt-\s+ps://", "https://", raw, flags=re.I)

@@ -44,6 +44,10 @@ def test_author_year_pair_and_original_location_survive_json_export():
     payload = json.loads(bundle.to_json_bytes())
     pair = payload["ready_pairs"][0]
     assert pair["reference"]["ref_id"] == "ref_a_001"
+    assert pair["reference"]["title"] == "Source"
+    assert payload["references"][0]["title"] == "Source"
+    assert pairing_preview_rows(bundle)[0]["ref_title"] == "Source"
+    assert whole_paper_result_rows(bundle)[0]["被引文獻篇名"] == "Source"
     assert pair["source_locations"][0]["line_start"] == 1
     assert payload["references"][0]["raw_text"].startswith("Wang, T.")
     assert payload["review_pairs"] == []
