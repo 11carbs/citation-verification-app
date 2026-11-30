@@ -215,3 +215,43 @@ def test_the_request_ceiling_survives_changing_the_judgment_methods(monkeypatch,
 
     assert not app.exception
     assert next(field for field in app.number_input if "上限" in field.label).value == 50
+
+
+def test_the_fulltext_cache_is_on_by_default_so_a_resumed_run_does_not_refetch(monkeypatch, tmp_path):
+    """關掉快取的話，續跑會把每一篇被引文獻的全文重新下載一次。
+
+    實測每篇取證約 48 秒，一篇論文十幾篇參考文獻等於白等十幾分鐘。
+    """
+    captured = {}
+
+    class Transport:
+        def __init__(self, key, *, max_requests=None):
+            self.pause_reason = ""
+
+        def __call__(self, endpoint, body):
+            raise AssertionError("這個測試不應該真的送出請求")
+
+    import src.stage_two_web as web
+
+    original = web.EvidenceResolver.from_keys
+
+    def spy(**kwargs):
+        captured["cache"] = kwargs.get("cache")
+        return original(**kwargs)
+
+    monkeypatch.setattr(web, "OpenRouterTransport", Transport)
+    monkeypatch.setattr(web.EvidenceResolver, "from_keys", staticmethod(spy))
+    bundle = bundle_for("pdf")
+    try:
+        run_web_review(bundle, ("jev-v1",), 1, tmp_path, {"OPENROUTER_API_KEY": "k"}, simulated=False)
+    except Exception:
+        pass
+    assert captured["cache"] is not None, "預設就要帶快取"
+
+    captured.clear()
+    try:
+        run_web_review(bundle, ("jev-v1",), 1, tmp_path / "off", {"OPENROUTER_API_KEY": "k"},
+                       simulated=False, fulltext_cache=False)
+    except Exception:
+        pass
+    assert captured["cache"] is None, "開關關掉時要真的關掉"

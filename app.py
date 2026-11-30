@@ -344,8 +344,13 @@ def paper_review_folder():
     return Path("output") / "whole-paper-web" / token
 
 
-def run_paper_review(bundle, simulated: bool, request_cap=None):
-    """跑整篇論文的查核。兩條判斷路徑都跑。"""
+def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | None = None):
+    """跑整篇論文的查核。兩條判斷路徑都跑。
+
+    ``batch`` 是這一次要跑幾筆（依原配對順序）。整篇一次跑完動輒十幾分鐘，
+    先跑少量確認流程正確再跑完，省時間也省錢。沒跑到的部分會在結果頁的
+    「無法查核」原因分布裡記成「尚未執行」，按一次續跑就會接著做。
+    """
 
     config = {} if simulated else {
         name: read_api_key(name) for name in ("OPENROUTER_API_KEY", "OPENALEX_API_KEY", "S2_API_KEY")
@@ -354,7 +359,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None):
     bar = st.progress(0.0, text="正在準備比對")
     try:
         outcome, _ = run_web_review(
-            payload, ("jev-v1", "llm-direct"), max(1, len(bundle.ready_pairs)),
+            payload, ("jev-v1", "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
             paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
             progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
         )
@@ -578,19 +583,33 @@ with st.container(border=True):
     # 只要選了檔案就一律走上傳流程。少了這個判斷，檔案讀不出來時按鈕會掉回舊版
     # 貼上流程，拿 demo 用的 MOCK 文字跑出一份看起來正常、其實跟上傳的論文無關的結果。
     paper_selected = bool(st.session_state.paper_name)
+    # 一次跑完整篇動輒十幾分鐘（實測每篇被引文獻取證約 48 秒），所以把筆數選項
+    # 留給使用者。預設少量，確認流程正確再跑完剩下的。
+    batch = ready_count
+    if paper_selected and ready_count > 1:
+        batch = int(st.number_input(
+            "本次查核幾筆（依配對順序，其餘可之後續跑）",
+            min_value=1, max_value=ready_count, value=min(5, ready_count), step=1,
+            key="paper_batch_size",
+            help="整篇一次跑完動輒十幾分鐘。先跑少量確認流程正確，再跑完剩下的。"))
+        if batch < ready_count:
+            st.caption(f"這次只跑前 {batch} 筆，剩下 {ready_count - batch} 筆會記成「尚未執行」，"
+                       "調高筆數後再按一次「開始比對」就會接著做。"
+                       "已抓過的全文有快取，續跑不會重抓。")
+
     request_cap = None
     if paper_selected and ready_count and not st.session_state.use_mock_pipeline:
-        suggested = ready_count * 3 * 3
+        suggested = batch * 3 * 3
         # key 一定要給：沒有 key 時 value 一變就是新 widget，使用者填的上限會被
         # 系統建議值靜默蓋掉，而這是真實模式唯一的費用煞車。
         entered = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
                                       min_value=0, value=suggested, step=10,
                                       key="paper_request_cap"))
         request_cap = entered or None
-        st.caption(f"會把 {ready_count} 筆已配對引用一次跑完，兩種判斷方法都跑。"
+        st.caption(f"這次會跑 {batch} 筆，兩種判斷方法都跑。"
                    "達到上限會停下並保存進度，可以再按一次續跑。填 0 等於沒有費用上限。")
 
-    start_label = f"開始比對（{ready_count} 筆）" if paper_selected else "開始比對"
+    start_label = f"開始比對（{batch} 筆）" if paper_selected else "開始比對"
     # 舊流程不擋按鈕：擋了的話 validate_required_inputs 的「請先貼上欲比對的段落」
     # 永遠不會出現，使用者只看到一顆按不下去的按鈕，不知道少了什麼。
     can_start = ready_count > 0 if paper_selected else True
@@ -603,7 +622,7 @@ with st.container(border=True):
                 # 上傳論文走整篇流程；兩條判斷路徑跑同一批配對、同一份證據。
                 try:
                     st.session_state.paper_review = run_paper_review(
-                        paper_bundle, st.session_state.use_mock_pipeline, request_cap,
+                        paper_bundle, st.session_state.use_mock_pipeline, request_cap, batch,
                     )
                 except (ValueError, OSError) as error:
                     st.session_state.paper_review = None

@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from src.abstract_sources import doi_value
-from src.fulltext_sources import ManualUpload
+from src.fulltext_sources import FullTextCache, ManualUpload
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, title_similarity
@@ -65,7 +65,7 @@ def _matches_front_matter(markdown, reference):
 
 
 def run_web_review(bundle, variants, limit, output_root, config, *, simulated, upload=None,
-                   retry_errors=False, progress=None, request_cap=None):
+                   retry_errors=False, progress=None, request_cap=None, fulltext_cache=True):
     """Run a local batch from a validated bundle; retain output across page reruns."""
     if type(limit) is not int or limit < 1:
         raise ValueError("查核筆數必須至少為 1。")
@@ -91,8 +91,12 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
         transport = simulated_transport
     else:
         transport = OpenRouterTransport(config.get("OPENROUTER_API_KEY", ""), max_requests=request_cap)
+        # 全文快取預設開著。關掉的話，續跑與重跑會把每一篇被引文獻的全文重新
+        # 下載一次——實測每篇取證約 48 秒，整篇論文等於白等十幾分鐘。
+        # 只快取成功的結果，失敗不會被存成永久的失敗（見 FullTextCache.put）。
         provider = UploadEvidenceProvider(EvidenceResolver.from_keys(
-            openalex_key=config.get("OPENALEX_API_KEY"), s2_key=config.get("S2_API_KEY"), cache=None,
+            openalex_key=config.get("OPENALEX_API_KEY"), s2_key=config.get("S2_API_KEY"),
+            cache=FullTextCache() if fulltext_cache else None,
             http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, request_source="stage-two-local-ui"),
         ), upload)
     models = StageTwoModels(transport)
