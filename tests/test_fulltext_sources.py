@@ -719,7 +719,11 @@ def test_docling_crash_does_not_escape_to_the_caller(monkeypatch):
 
 
 def test_pdf_to_markdown_wraps_converter_exceptions(monkeypatch):
-    """docling 真的丟例外時，pdf_to_markdown 要自己攔下來。"""
+    """docling 真的丟例外時，pdf_to_markdown 要自己攔下來。
+
+    2026-11-30 起 PyMuPDF 先跑、docling 只是退路，所以兩個都失敗時兩個原因都要留著：
+    「檔案壞掉」和「docling 沒裝」是完全不同的處理方向，只報一個會把人帶錯方向。
+    """
 
     import sys
     import types
@@ -741,7 +745,8 @@ def test_pdf_to_markdown_wraps_converter_exceptions(monkeypatch):
 
     assert markdown == ""
     assert converter == "docling"
-    assert error == "RuntimeError"
+    assert "RuntimeError" in error          # docling 的例外有被攔下來、有被講出來
+    assert error != "RuntimeError"          # PyMuPDF 先失敗的原因也要在
 
 
 def test_stream_interrupted_mid_download_does_not_raise():
@@ -1643,3 +1648,290 @@ def test_manual_upload_url_is_only_kept_when_the_conversion_succeeded():
 
     assert ok.status is FullTextStatus.GOT_FULL_TEXT and ok.url == "paper.md"
     assert short.status is FullTextStatus.TOO_SHORT and short.url == "paper.md"
+
+
+# --- 目錄頁與指不到一篇的網址（2026-11-30 實測十篇 PDF 抓到） ---
+
+def record_page(extra: str = "") -> str:
+    """NeurIPS proceedings 那種著錄頁：只有欄位與下載連結，沒有任何論文內容。"""
+
+    return ("<html><body><article><h2>Details</h2><ul>"
+            "<li><b>DOI:</b> https://doi.org/10.52202/068431-1800</li>"
+            "<li><b>Author(s):</b> Jason Wei, Xuezhi Wang, Denny Zhou</li>"
+            "<li><b>Pages:</b> 24824-24837 (14 pages)</li>"
+            "<li><b>Format:</b> PDF Paper Download</li>"
+            "<li><b>Conference:</b> Advances in Neural Information Processing Systems 35</li>"
+            "<li><b>Publisher:</b> Neural Information Processing Systems Foundation</li>"
+            "</ul>" + ("<h2>Tab</h2><ul>"
+                       "<li><b>DOI:</b> https://doi.org/10.52202/068431-1800</li>"
+                       "<li><b>Author(s):</b> Jason Wei, Xuezhi Wang, Denny Zhou</li>"
+                       "<li><b>Series:</b> Advances in Neural Information Processing"
+                       " Systems 35</li>"
+                       "<li><b>Date/Location:</b> Held 28 November 2022, New Orleans</li>"
+                       "</ul>") * 4
+            + "<h2>Description</h2><h2>Members/Attendees</h2><h2>Tab 4</h2>"
+            + extra + "</article></body></html>")
+
+
+def test_a_catalogue_record_page_is_not_full_text() -> None:
+    """只有欄位與下載連結的著錄頁，字數過得了全文門檻又沒有 Abstract 標題。
+
+    舊規則會放行，送進 Jev 的就是選單和「PDF Paper Download」。
+    """
+
+    downloader = FakeDownloader({"https://proceedings.example/x": page(record_page())})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://proceedings.example/x"))
+
+    assert result.status is not FullTextStatus.GOT_FULL_TEXT
+    assert "目錄頁" in result.note
+
+
+def test_a_catalogue_record_page_is_not_kept_as_abstract_evidence() -> None:
+    """著錄頁連摘要都沒有。留成摘要證據等於把選單當成被引文獻的內容。
+
+    這是它跟著陸頁唯一也是最重要的差別。
+    """
+
+    downloader = FakeDownloader({"https://proceedings.example/x": page(record_page())})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://proceedings.example/x"))
+
+    assert result.status is not FullTextStatus.ABSTRACT_PAGE_ONLY
+
+
+def test_an_abstract_in_a_table_row_is_still_an_abstract() -> None:
+    """大學典藏頁把摘要放在表格列裡，不是標題。只認標題的話整頁會被當成全文。"""
+
+    body = ("<html><body><article><h1>Towards wide-scale adoption of open science</h1>"
+            "<table>"
+            "<tr><td>Publication date</td><td>October 2021</td></tr>"
+            "<tr><td>Journal</td><td>Science and Public Policy</td></tr>"
+            "<tr><td>Number of pages</td><td>7</td></tr>"
+            "<tr><td>Document type</td><td>Article</td></tr>"
+            "<tr><td>Abstract</td><td>"
+            + "Open science practices are not yet the norm across disciplines. " * 18
+            + "</td></tr></table></article></body></html>")
+    downloader = FakeDownloader({"https://repository.example/x": page(body)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://repository.example/x"))
+
+    assert result.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+    assert result.markdown
+
+
+def test_a_short_paper_with_one_or_two_metadata_lines_is_still_full_text() -> None:
+    """真的短篇全文也可能帶一兩行後設資料。四種以上欄位才算著錄頁，這條釘住門檻。"""
+
+    body = ("<html><body><article><h1>A short workshop paper</h1><ul>"
+            "<li><b>DOI:</b> 10.1234/x</li><li><b>Pages:</b> 1-4</li></ul>"
+            "<h2>Introduction</h2><p>"
+            + "We compare citation claims against the cited source text. " * 30
+            + "</p></article></body></html>")
+    downloader = FakeDownloader({"https://short.example/x": page(body)})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(url="https://short.example/x"))
+
+    assert result.status is FullTextStatus.GOT_FULL_TEXT
+
+
+def test_the_catalogue_rule_only_applies_to_html_converters() -> None:
+    """規則的邊界：只管 HTML 轉出來的頁面。
+
+    使用者自己抄下來的一段文字（Markdown、PDF）就算帶了幾行欄位，也不是出版社的
+    目錄頁，判成目錄頁是把失敗原因歸錯因——這跟 2026-11-29 著陸頁那條的教訓同一個。
+    HTML 上傳則**照樣**要受管：長度門檻 2026-11-28 起就已經套用到上傳了。
+    """
+
+    notes = ("DOI: 10.1234/x\nAuthor(s): A Author\nPages: 1-9\nPublisher: Someone\n"
+             + "I copied this paragraph out of the cited paper myself. " * 30)
+    from_markdown = FullTextFetcher(downloader=FakeDownloader({})).fetch_upload(
+        "notes.md", notes.encode("utf-8"))
+    from_html = FullTextFetcher(downloader=FakeDownloader({})).fetch_upload(
+        "record.html", record_page().encode("utf-8"))
+
+    assert "目錄頁" not in from_markdown.note
+    assert from_markdown.status is FullTextStatus.GOT_FULL_TEXT
+    assert "目錄頁" in from_html.note
+
+
+def test_a_bibliography_url_that_points_nowhere_is_not_downloaded() -> None:
+    """https://doi.org/10 是被 PDF 切斷的殘段。
+
+    這條路在沒有篇名時不做核對就採用，所以放行等於直接生出假證據。
+    """
+
+    downloader = FakeDownloader({"https://doi.org/10": page("<html><body>"
+                                                            + "DOI Not Found. " * 200
+                                                            + "</body></html>")})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        bibliography_only_url_ref("https://doi.org/10"))
+
+    assert result.status is not FullTextStatus.GOT_FULL_TEXT
+    assert downloader.calls == []
+    assert "指不到特定一篇" in result.note
+
+
+def test_a_truncated_url_is_skipped_even_when_the_reference_has_a_title() -> None:
+    """有篇名時快取鍵不是空的，所以會一路走到書目網址那一步。
+
+    取全文那層自己也要擋，不能只靠 ``reference_cache_key`` 回空字串短路。
+    """
+
+    downloader = FakeDownloader({"https://doi.org/10": page("<html><body>"
+                                                            + "DOI Not Found. " * 200
+                                                            + "</body></html>")})
+
+    result = FullTextFetcher(downloader=downloader, cache=None).fetch(
+        ReferenceMetadata(title="Plant xylem hydraulics", url="https://doi.org/10"))
+
+    assert "https://doi.org/10" not in downloader.calls
+    assert result.status is not FullTextStatus.GOT_FULL_TEXT
+    assert "指不到特定一篇" in result.note
+# --- PDF 改用 PyMuPDF、docling 只當退路（2026-11-30） ---
+
+def test_pdf_goes_through_pymupdf_not_docling(monkeypatch):
+    """線上沒有 docling，所以 PDF 一定要走 requirements.txt 裡就有的 PyMuPDF。
+
+    docling 還在，但只有在 PyMuPDF 交不出東西時才該被叫到。
+    """
+
+    import sys, types
+    from src import fulltext_sources
+
+    called: list[str] = []
+
+    class _Doc:
+        markdown = "## Introduction\n\n" + "Real paper text about citation checking. " * 40
+
+    monkeypatch.setattr("src.document_conversion.convert_document",
+                        lambda data, name: _Doc())
+    module = types.ModuleType("docling")
+    submodule = types.ModuleType("docling.document_converter")
+
+    class _Boom:
+        def convert(self, path):
+            called.append(path)
+            raise AssertionError("docling 不應該被叫到")
+
+    submodule.DocumentConverter = _Boom
+    monkeypatch.setitem(sys.modules, "docling", module)
+    monkeypatch.setitem(sys.modules, "docling.document_converter", submodule)
+
+    markdown, converter, error = fulltext_sources.pdf_to_markdown(b"%PDF-1.7", name="x.pdf")
+
+    assert converter == "pymupdf"
+    assert error == ""
+    assert "citation checking" in markdown
+    assert called == []
+
+
+def test_docling_still_runs_when_pymupdf_gets_nothing(monkeypatch):
+    """沒有文字層的掃描 PDF，PyMuPDF 交不出東西，docling 還有機會。
+
+    這條是刻意保留 docling 的理由，拿掉就等於砍掉掃描檔的處理能力。
+    """
+
+    import sys, types
+    from src import fulltext_sources
+    from src.document_conversion import ConversionError
+
+    def _boom(data, name):
+        raise ConversionError("IMAGE_ONLY_PDF", "這個 PDF 沒有文字層。")
+
+    monkeypatch.setattr("src.document_conversion.convert_document", _boom)
+    module = types.ModuleType("docling")
+    submodule = types.ModuleType("docling.document_converter")
+
+    class _Ok:
+        def convert(self, path):
+            class _R:
+                class document:
+                    @staticmethod
+                    def export_to_markdown():
+                        return "Text recovered by OCR from a scanned page. " * 30
+            return _R()
+
+    submodule.DocumentConverter = _Ok
+    monkeypatch.setitem(sys.modules, "docling", module)
+    monkeypatch.setitem(sys.modules, "docling.document_converter", submodule)
+
+    markdown, converter, error = fulltext_sources.pdf_to_markdown(b"%PDF-1.7", name="scan.pdf")
+
+    assert converter == "docling"
+    assert "recovered by OCR" in markdown
+    assert error == ""
+
+
+def test_running_footers_are_stripped_from_pdf_full_text() -> None:
+    """PyMuPDF 保留版面上所有文字，PLOS 的頁尾會在全文裡出現一二十次。
+
+    那不是論文內容，留著只是讓證據檢索多出重複雜訊。
+    """
+
+    from src.fulltext_sources import _strip_running_footers
+
+    body = "\n".join([
+        "## Introduction",
+        "Trees respond to drought by closing stomata.",
+        "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21",
+        "Hydraulic failure follows when tension exceeds the threshold.",
+        "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 18 / 21",
+    ])
+
+    cleaned = _strip_running_footers(body)
+
+    assert "0299976" not in cleaned
+    assert "closing stomata" in cleaned
+    assert "Hydraulic failure" in cleaned
+
+
+def test_a_line_that_only_contains_a_footer_as_a_substring_is_kept() -> None:
+    """只刪「整行就是頁尾」的行。
+
+    用片段比對的話，正文被 PDF 併到頁尾同一行時會連正文一起砍掉。
+    這條測資刻意把頁尾和一句正文放在同一行。
+    """
+
+    from src.fulltext_sources import _strip_running_footers
+
+    line = ("Hydraulic failure follows when tension exceeds the threshold. "
+            "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21")
+
+    assert "Hydraulic failure" in _strip_running_footers(line)
+
+
+def test_a_sentence_that_merely_contains_a_doi_is_not_dropped() -> None:
+    """句子裡提到 DOI 不可以被當成頁尾砍掉。"""
+
+    from src.fulltext_sources import _strip_running_footers
+
+    body = "The dataset is published at https://doi.org/10.1371/journal.pone.0299976 and reused here."
+
+    assert _strip_running_footers(body) == body
+
+
+def test_pdf_full_text_comes_back_without_running_footers(monkeypatch) -> None:
+    """清頁尾要真的接在 PDF 轉檔那條路上，不能只有 helper 自己會動。"""
+
+    from src import fulltext_sources
+
+    class _Doc:
+        markdown = "\n".join([
+            "## Results",
+            "Stomatal closure precedes hydraulic failure in both species.",
+            "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21",
+        ] + ["Measured xylem tension rose through the drought period. "] * 30)
+
+    monkeypatch.setattr("src.document_conversion.convert_document", lambda data, name: _Doc())
+
+    markdown, converter, error = fulltext_sources.pdf_to_markdown(b"%PDF-1.7", name="x.pdf")
+
+    assert converter == "pymupdf" and error == ""
+    assert "Stomatal closure" in markdown
+    assert "0299976" not in markdown

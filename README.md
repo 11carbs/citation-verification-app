@@ -142,7 +142,7 @@ rows = run_method_a_pipeline(
 - `NO_CONVERTER`：本機沒裝對應的轉檔工具，**不是文獻的問題**
 - `NO_IDENTIFIER`：書目沒有 DOI、arXiv ID 也沒有篇名
 
-轉檔器是選用相依，沒裝也不會讓程式壞掉：HTML 有裝 `trafilatura` 就用它，沒有就用內建的簡化解析；PDF 需要 `docling`，沒裝會回 `NO_CONVERTER`。JATS XML 由本模組自行解析，只用標準函式庫。兩者都不在 `requirements.txt`，要用請裝 `requirements-fulltext.txt`。實測同一篇 arXiv 論文，內建解析會把網頁橫幅（「arXiv is now an independent nonprofit」之類）混進正文，`trafilatura` 不會，建議裝。
+轉檔器是選用相依，沒裝也不會讓程式壞掉：HTML 有裝 `trafilatura` 就用它，沒有就用內建的簡化解析；PDF 用 `PyMuPDF`（已在 `requirements.txt`，部署環境一定有）；`docling` 只在本機有裝時當退路處理沒有文字層的掃描檔，兩邊都失敗才回 `NO_CONVERTER`。JATS XML 由本模組自行解析，只用標準函式庫。兩者都不在 `requirements.txt`，要用請裝 `requirements-fulltext.txt`。實測同一篇 arXiv 論文，內建解析會把網頁橫幅（「arXiv is now an independent nonprofit」之類）混進正文，`trafilatura` 不會，建議裝。
 
 只有篇名、沒有 DOI 或 arXiv ID 時，OpenAlex 的 `search` 是模糊比對，一定會回「最接近的」而不是「相符的」。本模組沿用 `reference_lookup` 的 `title_similarity` 與 `TITLE_MATCH` 門檻核對 `display_name`，不符就不採用，避免拿到別篇論文的全文——那會讓判斷出現假的「引用與來源不符」。兩條路（摘要、全文）的證據標準必須一致。
 

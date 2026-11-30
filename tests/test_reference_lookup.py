@@ -1150,3 +1150,180 @@ def test_a_genuinely_short_title_is_still_accepted() -> None:
         'Y. LeCun, Y. Bengio, and G. Hinton, "Deep learning," Nature, vol. 521, 2015.'
     )
     assert meta.title == "Deep learning"
+
+
+# --- 頁尾污染、被切開的 DOI、指不到一篇的網址（2026-11-30 實測十篇 PDF 抓到） ---
+
+PLOS_FOOTER = (" PLOS ONE | https://doi.org/10.1371/journal.pone.0299976"
+               " December 6, 2024 17 / 21")
+
+
+def test_a_page_footer_is_not_taken_as_the_references_own_doi() -> None:
+    """PLOS 的頁尾跑進跨頁的書目裡，整條 ref 會抽到**被查論文自己的** DOI。
+
+    這不是查不到，是查到別篇而且查得很順，最難發現。
+    """
+
+    from src.reference_metadata import reference_cache_key
+
+    meta = extract_reference_metadata(
+        "3. Liu X, Tian G. Adaptation strategies for urban warming. Urban Climate."
+        " 2022; 45:101269." + PLOS_FOOTER)
+
+    assert meta.doi == ""
+    assert "0299976" not in reference_cache_key(meta)
+
+
+def test_references_sharing_one_page_footer_do_not_share_a_cache_key() -> None:
+    """同一份論文裡每一條跨頁的 ref 都吃到同一個頁尾。
+
+    鍵一樣就會互相讀到對方的全文，輸出看起來有憑有據。這條釘住的就是那個後果。
+    空字串不算共用：呼叫端拿不到鍵時改用整條書目原文，那本來就每筆不同。
+    """
+
+    from src.reference_metadata import reference_cache_key
+
+    keys = [
+        reference_cache_key(extract_reference_metadata(
+            f"{n}. Author {n} A. Some distinct title number {n}. Journal. 2020; {n}:1-9."
+            + PLOS_FOOTER))
+        for n in (3, 25, 47, 69)
+    ]
+
+    assert all("0299976" not in key for key in keys), keys
+    real = [key for key in keys if key]
+    assert len(set(real)) == len(real), keys
+
+
+def test_each_reference_keeps_its_own_doi_when_a_footer_follows_it() -> None:
+    """頁尾在後面，不可以蓋掉書目自己的 DOI，也不可以讓兩筆變成同一把鍵。"""
+
+    from src.reference_metadata import reference_cache_key
+
+    keys = [
+        reference_cache_key(extract_reference_metadata(
+            f"{n}. Author {n} A. A title. Journal. 2020; {n}:1-9."
+            f" https://doi.org/10.1234/paper.{n}" + PLOS_FOOTER))
+        for n in (3, 25)
+    ]
+
+    assert keys == ["doi:10.1234/paper.3", "doi:10.1234/paper.25"]
+
+
+def test_the_footer_rule_needs_every_one_of_its_three_signals() -> None:
+    """少了頁碼「x / y」就不剪。規則寬一點就會剪掉真正的書目內容，那更糟。"""
+
+    tail = " Nature | https://doi.org/10.1038/s41586-020-2649-2 December 6, 2024"
+    meta = extract_reference_metadata("5. Harris C. Array programming." + tail)
+
+    assert meta.doi == "10.1038/s41586-020-2649-2"
+
+
+def test_a_doi_split_by_a_line_break_after_ten_is_rejoined() -> None:
+    """PDF 把 DOI 切在「10.」後面，轉檔時換行變成空白。
+
+    不接回去的話 DOI 抽不到，網址只剩 https://doi.org/10 —— 那個殘段還會被當識別碼。
+    """
+
+    meta = extract_reference_metadata(
+        "58. Venturas MD. Plant xylem hydraulics. J Integr Plant Biol. 2017; 59(6):356-389."
+        " https://doi.org/10. 1111/jipb.12534 PMID: 28296168")
+
+    assert meta.doi == "10.1111/jipb.12534"
+    assert meta.url == "https://doi.org/10.1111/jipb.12534"
+
+
+def test_rejoining_only_happens_after_a_doi_marker() -> None:
+    """「… 10. 2024/25 …」這種一般文字不可以被接成假 DOI。"""
+
+    meta = extract_reference_metadata(
+        "7. Author A. A report about the 10. 2024/25 season. Publisher; 2025.")
+
+    assert meta.doi == ""
+
+
+def test_a_truncated_doi_resolver_url_is_not_an_identifier() -> None:
+    """https://doi.org/10 指不到任何東西，不可以當快取鍵。"""
+
+    from src.reference_metadata import (ReferenceMetadata, reference_cache_key,
+                                        url_identifies_work)
+
+    assert url_identifies_work("https://doi.org/10") is False
+    assert url_identifies_work("https://doi.org/10.1111/jipb.12534") is True
+    meta = ReferenceMetadata(url="https://doi.org/10")
+
+    assert reference_cache_key(meta) == ""
+
+
+def test_a_plain_website_citation_is_still_an_identifier() -> None:
+    """引用一個網站時首頁就是那筆文獻，不可以被上一條規則一起擋掉。"""
+
+    from src.reference_metadata import url_identifies_work
+
+    assert url_identifies_work("https://citesure.com/") is True
+    assert url_identifies_work("https://example.org/oa") is True
+
+
+def test_a_doi_split_at_a_dot_in_its_suffix_is_rejoined() -> None:
+    """DOI 在後半段的點號被切開：`10.1111/nph. 12253`、`10.1016/j. jclinepi…`。
+
+    不接回去的話 `10.1016/j` 會變成所有 Elsevier 書目共用的一把鍵。
+    """
+
+    nph = extract_reference_metadata(
+        "34. Author A. Title. New Phytologist. 2013; 198(4):983-1000."
+        " https://doi.org/10.1111/nph. 12253 PMID: 23600478")
+    elsevier = extract_reference_metadata(
+        "52. Author B. Title. J Clin Epidemiol. 2023; 162:90-97."
+        " https://doi.org/10.1016/j. jclinepi.2023.08.011 PMID: 37634703")
+
+    assert nph.doi == "10.1111/nph.12253"
+    assert elsevier.doi == "10.1016/j.jclinepi.2023.08.011"
+
+
+def test_three_elsevier_references_do_not_collapse_onto_one_key() -> None:
+    """`10.1016/j` 被三條不相干的書目共用過。這條釘住那個後果。"""
+
+    from src.reference_metadata import reference_cache_key
+
+    keys = [
+        reference_cache_key(extract_reference_metadata(
+            f"{n}. Author {n}. Title {n}. Journal. 2023."
+            f" https://doi.org/10.1016/j. part{n}.2023.08.0{n}"))
+        for n in (52, 54, 78)
+    ]
+
+    assert len(set(keys)) == 3, keys
+
+
+def test_a_genuinely_short_doi_is_left_alone() -> None:
+    """`10.36850/mr5` 是真的短 DOI。用「後綴太短就丟掉」解決會把它一起丟掉。"""
+
+    meta = extract_reference_metadata(
+        "27. Hostler TJ. The Invisible Workload of Open Research."
+        " Journal of Trial and Error. 2023. https://doi.org/10.36850/mr5")
+
+    assert meta.doi == "10.36850/mr5"
+
+
+def test_rejoining_stops_at_words_that_are_not_part_of_a_doi() -> None:
+    """`…/abcd. in press` 的「in」不可以被接進 DOI 裡。"""
+
+    meta = extract_reference_metadata(
+        "9. Author C. Some title. Journal. https://doi.org/10.1234/abcd. in press.")
+
+    assert meta.doi == "10.1234/abcd"
+
+
+def test_a_doi_split_twice_is_fully_rejoined() -> None:
+    """長的 Elsevier DOI 在雙欄版面可能被切不只一次。
+
+    ``re.sub`` 一次只會從斷點後面繼續找下一個 ``10.xxxx/`` 錨點，找不到就停了，
+    所以要重跑到不再變動為止。少了那個迴圈，第二個斷點會留在 DOI 裡。
+    """
+
+    meta = extract_reference_metadata(
+        "61. Author E. Title. Journal. 2023."
+        " https://doi.org/10.1016/j. jclinepi. 2023.08.011 PMID: 37634703")
+
+    assert meta.doi == "10.1016/j.jclinepi.2023.08.011"
