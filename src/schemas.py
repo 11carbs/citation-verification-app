@@ -54,6 +54,12 @@ class ReferenceMatchStatus(StrEnum):
 
     MATCHED = "已配對"
     MISSING_REFERENCE = "缺少 ref"
+    # contract（docs/document-handoff-v1.md 第 28 行）定義四種狀態，這裡以前只有兩種。
+    # 少掉的兩種都只會出現在 review_pairs，不會送去查詢；但不能因此併成
+    # MISSING_REFERENCE——「找不到 ref」「對應到多筆 ref」「看得出是引用但解析不了」
+    # 是三件不同的事，混成一種就查不出系統實際卡在哪。
+    AMBIGUOUS = "對應多筆 ref"
+    UNPARSED = "無法解析的引用標記"
 
 
 def support_band(score: float) -> SupportBand:
@@ -89,6 +95,10 @@ class CitationPair:
     ref_title: str = ""
     ref_doi: str = ""
     ref_url: str = ""
+    # 解析層的原始 ref 代號（`ref_n_1`、`ref_a_012`）。``ref_number`` 一定是 int，
+    # 因為 pipeline 會驗 ``type(...) is int``；但那是轉接層配出來的流水號，
+    # 不是解析層給的東西。原始代號要留著，不然輸出對不回他那份 JSON。
+    ref_id: str = ""
     is_compound: bool = False
     match_status: ReferenceMatchStatus = ReferenceMatchStatus.MATCHED
     error_message: str = ""
