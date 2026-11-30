@@ -298,3 +298,48 @@ def test_an_unexpected_failure_still_names_itself_instead_of_going_quiet(tmp_pat
     # 例外沒有訊息時也要給得出一句人看得懂的話，不能只印出型別
     assert any("RuntimeError" in text and "沒有附帶訊息" in text for text in errors)
     assert start_button(app).disabled
+
+
+def test_an_interrupted_extraction_leaves_no_marker_so_the_next_run_retries(tmp_path, monkeypatch):
+    """Streamlit 收到新的 rerun 時會砍掉進行中的那一次。
+
+    「這個檔案處理過了」的記號若先寫再做事，被砍掉的那次會留下記號卻沒有結果，
+    之後每一次 rerun 都跳過重試，畫面永遠停在「收到檔案但沒有擷取結果」。
+    """
+    calls = []
+
+    def interrupted(*args, **kwargs):
+        calls.append(1)
+        raise KeyboardInterrupt  # BaseException，模擬執行到一半被砍掉
+
+    import src.document_conversion as conversion
+
+    monkeypatch.setattr(conversion, "convert_document", interrupted)
+    app = opened(tmp_path, monkeypatch)
+    paper_uploader(app).set_value(("paper.pdf", paper_bytes("pdf"), "application/pdf")).run()
+
+    assert calls, "應該真的有進到轉檔"
+    # 中斷那次不可以留下任何「處理過了」的痕跡
+    assert not app.session_state.get("paper_file_id")
+    assert not app.session_state.get("paper_name")
+    assert app.session_state.get("paper_extraction") is None
+
+
+def test_extraction_shows_a_spinner_so_it_does_not_look_frozen(tmp_path, monkeypatch):
+    """上傳到擷取完成之間若毫無提示，使用者會以為按了沒反應。"""
+    seen = []
+
+    import streamlit as st
+
+    real_spinner = st.spinner
+
+    def record(text, *args, **kwargs):
+        seen.append(text)
+        return real_spinner(text, *args, **kwargs)
+
+    monkeypatch.setattr(st, "spinner", record)
+    app = opened(tmp_path, monkeypatch)
+    paper_uploader(app).set_value(("paper.pdf", paper_bytes("pdf"), "application/pdf")).run()
+
+    assert not app.exception
+    assert any("擷取" in text for text in seen), seen
