@@ -1937,7 +1937,7 @@ def test_pdf_full_text_comes_back_without_running_footers(monkeypatch) -> None:
     assert "0299976" not in markdown
 
 
-def test_cache_write_is_atomic_so_a_half_written_file_never_survives(tmp_path: Path, monkeypatch):
+def test_cache_write_is_atomic_so_a_half_written_file_never_survives(tmp_path: Path):
     """同時處理多筆配對時可能兩條執行緒寫同一把 key。寫一半的 JSON 之後每次都
     讀失敗，等於這把 key 永久失效，所以一定要先寫暫存檔再換名。"""
 
@@ -1945,16 +1945,31 @@ def test_cache_write_is_atomic_so_a_half_written_file_never_survives(tmp_path: P
     result = FullTextResult(status=FullTextStatus.GOT_FULL_TEXT, markdown="# 全文", source="arxiv_html",
                             url="https://example.invalid/a", converter="trafilatura")
 
-    def explode(*args, **kwargs):
-        raise OSError("磁碟寫到一半爆掉")
+    import json as real_json
 
-    monkeypatch.setattr("src.fulltext_sources.json.dump", explode)
-    cache.put("k", result)
+    import src.fulltext_sources as module
+
+    class BrokenJson:
+        """只換掉模組看到的那個 json，不可以動 stdlib。
+
+        ``src.fulltext_sources.json`` **就是** stdlib 的 json 模組，直接
+        setattr 它的 ``dump`` 會讓整個行程的 json.dump 都壞掉——包括同一輪
+        測試裡其他還活著的執行緒，以及 stage_two_run 的結果輸出。
+        """
+
+        def __getattr__(self, name):
+            return getattr(real_json, name)
+
+        def dump(self, *args, **kwargs):
+            raise OSError("磁碟寫到一半爆掉")
+
+    with pytest.MonkeyPatch.context() as broken:
+        broken.setattr(module, "json", BrokenJson())
+        cache.put("k", result)
 
     assert cache.get("k") is None
     assert list(tmp_path.iterdir()) == [], "留下了寫一半的檔案或暫存檔"
 
-    monkeypatch.undo()
     cache.put("k", result)
     assert cache.get("k").markdown == "# 全文"
     assert [path.suffix for path in tmp_path.iterdir()] == [".json"]
@@ -1974,3 +1989,207 @@ def test_many_threads_writing_the_same_key_always_leave_a_readable_record(tmp_pa
     assert stored is not None, "併發寫入之後讀不回來"
     assert stored.markdown in {result.markdown for result in results}
     assert [path.suffix for path in tmp_path.iterdir()] == [".json"]
+
+
+# --------------------------------------------------------------------------
+# 同時查核多筆時，這兩件事不可以因為並行而失效
+# --------------------------------------------------------------------------
+
+def test_pdf_conversion_never_runs_on_two_threads_at_once():
+    """PyMuPDF 官方明寫不支援多執行緒：「may cause incorrect behaviour or even
+    crash Python itself」。crash 還算好的，另一種是默默轉出錯誤的文字，然後
+    那份文字會當成證據送去判斷，狀態寫 completed、沒有任何錯誤訊息。
+
+    計數器必須涵蓋**整段**使用 PyMuPDF 的期間，不是只有 ``open()`` 那一瞬間
+    ——真正的工作都在 ``with`` 區塊裡面。
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import pymupdf
+
+    from src.document_conversion import convert_document
+
+    with pymupdf.open() as pdf:
+        for page_number in range(30):
+            page = pdf.new_page()
+            for line in range(20):
+                page.insert_text((72, 72 + line * 20),
+                                 f"Masked training improves accuracy on page {page_number} [1].")
+        data = pdf.tobytes()
+
+    inside = 0
+    overlapped = []
+    guard = threading.Lock()
+    real_open = pymupdf.open
+
+    class Tracked:
+        """保持計數到 with 區塊結束為止。"""
+
+        def __init__(self, document):
+            self._document = document
+
+        def __enter__(self):
+            return self._document.__enter__()
+
+        def __exit__(self, *args):
+            nonlocal inside
+            try:
+                return self._document.__exit__(*args)
+            finally:
+                with guard:
+                    inside -= 1
+
+    def watching_open(*args, **kwargs):
+        nonlocal inside
+        document = real_open(*args, **kwargs)
+        with guard:
+            inside += 1
+            overlapped.append(inside)
+        return Tracked(document)
+
+    pymupdf.open = watching_open
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: convert_document(data, "paper.pdf"), range(8)))
+    finally:
+        pymupdf.open = real_open
+
+    assert len(overlapped) == 8
+    assert max(overlapped) == 1, f"有 {max(overlapped)} 條執行緒同時在用 PyMuPDF"
+    assert all(result.markdown for result in results)
+
+
+def test_docling_shares_the_same_lock(monkeypatch):
+    """docling 沒有公開保證可以多執行緒同時用，而且它是重 CPU 的工作。
+    這裡用假的 docling，直接驗轉檔期間那把鎖是被持有的。"""
+    import sys
+    import types
+
+    from src.document_conversion import _PYMUPDF_LOCK
+    from src.fulltext_sources import _docling_markdown
+
+    held = []
+
+    class FakeConverter:
+        def convert(self, path):
+            held.append(_PYMUPDF_LOCK.locked())
+            document = types.SimpleNamespace(export_to_markdown=lambda: "# 轉出來的全文")
+            return types.SimpleNamespace(document=document)
+
+    module = types.ModuleType("docling.document_converter")
+    module.DocumentConverter = FakeConverter
+    package = types.ModuleType("docling")
+    package.document_converter = module
+    monkeypatch.setitem(sys.modules, "docling", package)
+    monkeypatch.setitem(sys.modules, "docling.document_converter", module)
+
+    markdown, converter, error = _docling_markdown(b"%PDF-1.4", "a.pdf")
+
+    assert (markdown, converter, error) == ("# 轉出來的全文", "docling", "")
+    assert held == [True], "docling 轉檔時沒有持有那把鎖"
+
+
+def test_the_per_host_interval_holds_across_separate_downloaders():
+    """速率限制是站台的限制，不是物件的限制。
+
+    同時查核多筆時每條執行緒各有一個 RequestsDownloader，間隔若記在各自的
+    物件裡，四條執行緒就是四倍請求率，arXiv 那 3.1 秒等於完全失效。
+    """
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import requests
+
+    from src.fulltext_sources import RequestsDownloader
+
+    sent = []
+    guard = threading.Lock()
+
+    class Recording:
+        def get(self, url, params=None, headers=None, timeout=None, allow_redirects=True, stream=True):
+            with guard:
+                sent.append(time.monotonic())
+            raise requests.RequestException("不實際送出")
+
+    def download(_):
+        RequestsDownloader(session=Recording(), retries=1, min_interval=0.3).get(
+            "https://example.invalid/a")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(download, range(4)))
+
+    sent.sort()
+    gaps = [later - earlier for earlier, later in zip(sent, sent[1:])]
+    assert len(sent) == 4
+    assert all(gap > 0.25 for gap in gaps), f"四個下載器各自排隊，間隔是 {gaps}"
+
+
+def test_a_429_puts_every_downloader_into_cooldown():
+    """429 的冷卻不共用的話，每條執行緒都要自己先撞一次才知道要退讓，
+    而撞出來的失敗會被記成「取不到來源」，混進無法查核的比例裡。"""
+    from src.fulltext_sources import RequestsDownloader
+
+    class TooMany:
+        status_code = 429
+        headers = {"Retry-After": "30"}
+        ok = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def close(self):
+            pass
+
+    class Refusing:
+        def get(self, url, **kwargs):
+            return TooMany()
+
+    first = RequestsDownloader(session=Refusing(), retries=1, min_interval=0)
+    assert first.get("https://example.invalid/a").status == 429
+
+    second = RequestsDownloader(session=Refusing(), retries=1, min_interval=0)
+    result = second.get("https://example.invalid/b")
+    assert "暫緩下載" in result.error, "另一條執行緒的下載器沒有看到這次 429"
+    assert not [event for event in second.attempts if event.get("sent")], "還是送出去了"
+
+
+def test_reserving_a_slot_is_atomic_across_threads():
+    """登記送出時間是 read-modify-write。不上鎖的話兩條執行緒會讀到同一個
+    last_call、拿到同一個 slot，間隔就被吃掉了。
+
+    這種交錯機率不高，所以刻意把 switch interval 調到極小並提高競爭程度。
+    """
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.fulltext_sources import DownloadSchedule
+
+    schedule = DownloadSchedule()
+    interval = 0.001
+    slots = []
+    guard = threading.Lock()
+
+    def reserve(_):
+        slot = schedule.reserve("example.invalid", interval)
+        with guard:
+            slots.append(slot)
+
+    original = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(reserve, range(800)))
+    finally:
+        sys.setswitchinterval(original)
+
+    assert len(slots) == 800
+    assert len(set(slots)) == 800, f"有 {800 - len(set(slots))} 個重複的送出時間"
+    ordered = sorted(slots)
+    gaps = [later - earlier for earlier, later in zip(ordered, ordered[1:])]
+    assert all(gap >= interval * 0.999 for gap in gaps), f"最小間隔只有 {min(gaps)}"

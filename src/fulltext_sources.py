@@ -41,6 +41,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 from typing import Protocol
 from urllib.parse import quote, urlsplit
@@ -254,13 +255,52 @@ class Downloader(Protocol):
         ...
 
 
+class DownloadSchedule:
+    """每個站台的請求時間與 429 冷卻，由所有下載器共用。
+
+    速率限制是**站台**的限制，不是物件的限制。同時查核多筆時每條執行緒各有
+    一個 ``RequestsDownloader``（原因見 ``src/parallel_review.py``），間隔若記在
+    各自的物件裡，四條執行緒就是四倍請求率——而 arXiv 那 3.1 秒等於完全失效。
+
+    只保護「登記送出時間」這一步，下載本身在鎖外面：限制的是請求**速率**，
+    不是同時有幾個連線。整段包起來的話，一個 60 秒的 PDF 會把其他執行緒全部
+    擋住，並行就沒意義了。
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.last_call: dict[str, float] = {}
+        self.cooldown: dict[str, float] = {}
+
+    def reserve(self, host: str, interval: float) -> float:
+        """登記下一次對 ``host`` 的送出時間並回傳它（可能在未來，呼叫端自己等）。"""
+        with self.lock:
+            slot = max(time.monotonic(), self.last_call.get(host, 0.0) + interval)
+            self.last_call[host] = slot
+            return slot
+
+    def in_cooldown(self, host: str) -> bool:
+        with self.lock:
+            return self.cooldown.get(host, 0.0) > time.monotonic()
+
+    def hold(self, host: str, delay: float) -> None:
+        with self.lock:
+            self.cooldown[host] = max(self.cooldown.get(host, 0.0), time.monotonic() + delay)
+
+
+# 模組層級，與 ``reference_lookup`` 的 ScholarRequestSchedule 同樣的道理：
+# 一個行程裡不管建了幾個下載器，對同一個站台的請求都要排同一條隊。
+DOWNLOAD_SCHEDULE = DownloadSchedule()
+
+
 class RequestsDownloader:
     """照每個主機的速率限制下載；429 之後該主機進入冷卻，不再硬送。"""
 
     def __init__(self, *, timeout: float = 30.0, retries: int = 2,
                  min_interval: float = DEFAULT_MIN_INTERVAL,
                  max_bytes: int = MAX_DOWNLOAD_BYTES,
-                 session: requests.Session | None = None) -> None:
+                 session: requests.Session | None = None,
+                 schedule: DownloadSchedule | None = None) -> None:
         self.timeout = timeout
         self.retries = max(1, retries)
         self.min_interval = min_interval
@@ -270,8 +310,9 @@ class RequestsDownloader:
         self.wait_seconds = 0.0
         self.retry_attempts = 0
         self.download_seconds = 0.0
-        self._last_call: dict[str, float] = {}
-        self._cooldown: dict[str, float] = {}
+        # 預設用模組層級那一份，所以多條執行緒各建一個下載器仍然共用同一條隊。
+        # 測試要互不影響時自己傳一個新的 DownloadSchedule 進來。
+        self.schedule = schedule or DOWNLOAD_SCHEDULE
 
     def get(self, url: str, params: dict | None = None, *, accept: str = "") -> Download:
         started = time.monotonic()
@@ -282,8 +323,7 @@ class RequestsDownloader:
 
     def _get(self, url: str, params: dict | None, *, accept: str) -> Download:
         host = urlsplit(url).netloc
-        now = time.monotonic()
-        if self._cooldown.get(host, 0.0) > now:
+        if self.schedule.in_cooldown(host):
             self._trace(url, sent=False, reason="cooldown_after_429")
             return Download(error="上一筆收到 HTTP 429，暫緩下載")
 
@@ -293,12 +333,14 @@ class RequestsDownloader:
         for attempt in range(self.retries):
             if attempt:
                 self.retry_attempts += 1
-            wait = interval - (time.monotonic() - self._last_call.get(host, 0.0))
+            # 先登記送出時間再等：這樣幾條執行緒同時要下載時，彼此的送出時間
+            # 仍然相隔 interval，請求速率不會因為並行而變成好幾倍。
+            slot = self.schedule.reserve(host, interval)
+            wait = slot - time.monotonic()
             if wait > 0:
                 started = time.monotonic()
                 time.sleep(wait)
                 self.wait_seconds += time.monotonic() - started
-            self._last_call[host] = time.monotonic()
             event = self._trace(url, sent=True)
             try:
                 response = self.session.get(url, params=params, headers=headers,
@@ -311,7 +353,7 @@ class RequestsDownloader:
                 event.update(status=response.status_code)
                 if response.status_code == 429:
                     delay = max(interval, _retry_after_seconds(response.headers.get("Retry-After", "")))
-                    self._cooldown[host] = time.monotonic() + delay
+                    self.schedule.hold(host, delay)
                     event["cooldown_seconds"] = delay
                     return Download(status=429, error="HTTP 429，資料庫要求暫停下載")
                 if response.status_code >= 500:
@@ -571,6 +613,13 @@ def _strip_running_footers(markdown: str) -> str:
     return "\n".join(kept).strip()
 
 
+def _pymupdf_lock():
+    """轉檔層那把序列化 PDF 的鎖。延後 import，避免模組載入順序打架。"""
+    from src.document_conversion import _PYMUPDF_LOCK
+
+    return _PYMUPDF_LOCK
+
+
 def _docling_markdown(data: bytes, name: str) -> tuple[str, str, str]:
     """退路：docling。沒裝回 ("", "", "")，自己炸掉回 ("", "docling", 錯誤型別)。"""
 
@@ -581,7 +630,9 @@ def _docling_markdown(data: bytes, name: str) -> tuple[str, str, str]:
     import tempfile
 
     try:
-        with tempfile.TemporaryDirectory() as folder:
+        # docling 沒有公開保證可以多執行緒同時用，而且它是重 CPU 的工作，並行
+        # 也換不到什麼。跟 PyMuPDF 共用同一把鎖，PDF 轉檔整條路都是序列的。
+        with _pymupdf_lock(), tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / name
             path.write_bytes(data)
             document = DocumentConverter().convert(str(path)).document

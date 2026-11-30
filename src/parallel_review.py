@@ -5,6 +5,9 @@
 相加。實測一篇 69 筆配對的論文，光是模型就要打 207 次請求（每筆 3 次：
 關聯閘、jev、llm-direct），序列跑要十分鐘。
 
+**收益集中在模型那一層（實測 2.9 倍）。** 取證幾乎壓不下去（1.16 倍），因為
+它卡在 Crossref 1.05 秒與 arXiv 3.1 秒的站方間隔，那些間隔不能也不該放寬。
+
 為什麼不是直接開一個 thread pool 丟 ``run_case``：
 
 1. **請求紀錄會串位。** 取證層的 HTTP client 把每次請求附加在 ``attempts``
@@ -14,12 +17,27 @@
 2. **同一篇被引文獻只該取一次。** provider 的記憶體快取是 per-instance，
    所以把「同一篇被引文獻的所有配對」當成一組，整組交給同一條執行緒跑完，
    第二筆以後照舊是快取命中。
-3. **各站的速率限制不可以因為並行而被突破。** Crossref、arXiv、Semantic
-   Scholar 的間隔是模組層級的共用鎖（``reference_lookup`` 的
-   ``ScholarRequestSchedule``），換成多執行緒後仍然生效；判斷模型那邊是
-   ``OpenRouterTransport._reserve()`` 先登記送出時間再等，所以請求速率也
-   維持原本的 ``min_interval``。並行省下來的是「等回應」的時間，不是靠提高
-   請求速率。
+   ⚠️ 分組的依據是 ``ref_id``。同一篇文獻在參考文獻表裡列成兩條（``[12]``
+   與 ``[37]``）就是兩個 ref_id、兩組，仍然會被下載兩次——磁碟快取是「先查
+   再下載再寫」，沒有 in-flight 去重。這個情況下成本會比序列跑高一點，
+   ``source_cache_hits`` 也會低一點。
+3. **各站的速率限制不可以因為並行而被突破。** 一共有三處，缺一不可：
+   - 書目查詢：``reference_lookup`` 的 ``ScholarRequestSchedule``（Crossref、
+     arXiv、Semantic Scholar），模組層級共用鎖，本來就有
+   - 全文下載：``fulltext_sources`` 的 ``DOWNLOAD_SCHEDULE``。**這一處原本是
+     每個下載器自己記**，每條執行緒一個下載器就等於間隔失效（實測 4 條打
+     arXiv 的間隔是 0 秒，應該要 3.1 秒），併這次改動一起修掉
+   - 判斷模型：``OpenRouterTransport._reserve()``
+   三處都是「先登記送出時間再等」，所以請求**速率**不變，變的只是同時有幾個
+   連線在等回應。並行省下來的是等回應的時間，不是靠提高請求速率。
+
+   這件事非做不可，不只是禮貌問題：自己造成的 429 會被記成
+   ``fulltext_status=fetch_failed``，最後算進「無法查核」的比例裡，與真正
+   取不到來源的案例混成一桶。
+
+4. **PDF 轉檔是序列的。** PyMuPDF 官方明寫不支援多執行緒，所以
+   ``document_conversion`` 有一把模組層級的鎖。十篇真實 PDF 轉檔共 10 秒，
+   序列化幾乎不損失並行效益。
 
 進度回報只在主執行緒做：Streamlit 的元件不能從其他執行緒呼叫，所以工作執行緒
 只把「做完一筆」丟進 queue，由主執行緒取出來更新進度條。
@@ -91,6 +109,14 @@ def run_cases_concurrently(items, variants, *, checkpoint, provider_factory, mod
             except BudgetExhausted as error:
                 halt(str(error))
                 return
+            except BaseException:
+                # run_case 自己吃掉了判斷與取證的例外，所以會逃到這裡的是
+                # 「接下來每一筆都會失敗」的那種：進度檔寫不進去、磁碟滿、
+                # 讀到壞掉的紀錄。不叫其他執行緒收手的話，主迴圈要等所有
+                # future 都結束才離開，它們會把整批跑完——OpenRouter 的錢照花，
+                # 而進度寫不進 checkpoint。改動前的序列迴圈只會損失一筆。
+                stop.set()
+                raise
             completed.put(1)
             reason = getattr(models.transport, "pause_reason", "")
             if reason:

@@ -626,9 +626,10 @@ with st.container(border=True):
         workers = int(st.number_input(
             "同時處理幾筆", min_value=1, max_value=MAX_WORKERS, value=DEFAULT_WORKERS, step=1,
             key="paper_workers",
-            help="時間幾乎都在等外部回應，同時處理幾筆就省下幾倍的等待時間。"
-                 "各站的速率限制與模型的請求間隔不變，所以不會因此被限流。"
-                 "填 1 就是一筆一筆跑。"))
+            help="省下的主要是等判斷模型回答的時間（實測約 2.9 倍）。"
+                 "取證幾乎壓不下去，它卡在 Crossref 與 arXiv 的站方間隔。"
+                 "書目查詢、全文下載、判斷模型三處的請求間隔都是跨執行緒共用的，"
+                 "所以請求速率不變，不會因此被限流。填 1 就是一筆一筆跑。"))
 
     request_cap = None
     if paper_selected and ready_count and not st.session_state.use_mock_pipeline:

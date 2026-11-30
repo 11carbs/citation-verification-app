@@ -1,6 +1,7 @@
 """同時處理多筆配對：每筆只跑一次、同一篇被引文獻不跨執行緒、限流與額度不變。"""
 
 from concurrent.futures import ThreadPoolExecutor
+import sqlite3
 import sys
 import threading
 import time
@@ -413,3 +414,29 @@ def test_cancelling_the_page_run_stops_without_waiting_for_the_whole_batch(monke
     assert len(checkpoint.ran) < len(items) / 2, (
         f"取消之後還是跑了 {len(checkpoint.ran)}／{len(items)} 筆")
     assert elapsed < 10 * 0.05, f"等了 {elapsed:.2f}s 才放人"
+
+
+def test_an_unexpected_error_stops_the_other_threads_at_once(monkeypatch):
+    """非預算類的例外代表接下來每一筆都會失敗（進度檔寫不進去、磁碟滿）。
+
+    不叫其他執行緒收手的話，主迴圈要等所有 future 結束才離開，它們會把整批
+    跑完——OpenRouter 的錢照花，而進度寫不進 checkpoint。改動前的序列迴圈
+    只會損失一筆。
+    """
+    checkpoint = RecordingCheckpoint()
+
+    class Failing(FakeRunner):
+        def run_case(self, item, variants):
+            if item.case.pair_id == "p0_0":
+                raise sqlite3.OperationalError("database or disk is full")
+            super().run_case(item, variants)
+
+    monkeypatch.setattr("src.parallel_review.StageTwoRunner", Failing)
+    # 四組各 25 筆、四條執行緒：壞掉的那組第一筆就炸，其他三組還有 75 筆。
+    items = [case(f"p{ref}_{index}", f"r{ref}") for ref in range(4) for index in range(25)]
+    with pytest.raises(sqlite3.OperationalError):
+        run_cases_concurrently(items, ("jev-v1",), checkpoint=checkpoint,
+                               provider_factory=lambda: FakeProvider(delay=0.01),
+                               models=models_with(FakeTransport()), workers=4)
+    assert len(checkpoint.ran) < 12, (
+        f"例外之後其他執行緒還跑了 {len(checkpoint.ran)} 筆，錢照花但進度寫不進去")
