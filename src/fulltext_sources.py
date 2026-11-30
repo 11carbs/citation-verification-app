@@ -46,7 +46,7 @@ from xml.etree import ElementTree
 import requests
 
 from src.reference_lookup import TITLE_MATCH, normalize_title, title_similarity
-from src.reference_metadata import ReferenceMetadata, reference_cache_key
+from src.reference_metadata import ReferenceMetadata, reference_cache_key, url_identifies_work
 
 OPENALEX_BASE = "https://api.openalex.org"
 EUROPE_PMC_BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -106,6 +106,27 @@ _REFERENCE_SECTION_RE = re.compile(
     r"(?:references?(?:[ \t]+list)?|bibliography|works[ \t]+cited|literature[ \t]+cited"
     r"|notes|參考文獻|参考文献)\**[ \t]*[:.]?[ \t]*(?:\n|$)",
     re.IGNORECASE)
+# 著陸頁的摘要不一定是標題，大學典藏系統把它放在表格列裡（`| Abstract | Despite …`）。
+# 只認標題的話那種頁面整段躲過檢查，被當成全文。
+_ABSTRACT_ROW_RE = re.compile(r"(?:^|\n)[ \t]*\|[ \t]*\**[ \t]*abstract\**[ \t]*\|[ \t]*\S",
+                              re.IGNORECASE)
+# 目錄頁／書目著錄頁：整頁只有後設資料欄位與下載連結，沒有任何論文內容。
+# 實測踩到 NeurIPS 的 proceedings.com 頁面，轉出來長這樣：
+#   - **DOI:** …   - **Author(s):** …   - **Pages:** 24824-24837
+#   - **Format:** PDF Paper Download   ## Members/Attendees   ## Tab 4
+# 1,158 字過了全文門檻，又沒有 Abstract 標題，所以舊規則放行，當成全文送去判斷。
+# 送進 Jev 的是選單與下載資訊，分數一律掉到 0.10～0.40，看起來像「引用不實」，
+# 實際上是我們餵錯東西。
+_RECORD_LABEL_RE = re.compile(
+    r"(?:^|\n)[ \t]*[-*|][ \t]*\**[ \t]*"
+    r"(doi|authors?\(s\)|author\(s\)|authors?|pages?|number of pages|publisher|journal"
+    r"|volume|issue|publication date|date/location|document type|conference|series|format"
+    r"|isbn|issn|language|organisations?|published at)"
+    r"\**[ \t]*[:|]",
+    re.IGNORECASE)
+# 要幾個**不同**欄位才算著錄頁。設 4 是因為真正的短篇全文也可能帶一兩行後設資料；
+# 四個以上同時出現、頁面又短、又沒有參考文獻，才合理判定整頁只有著錄資料。
+_MIN_RECORD_LABELS = 4
 # 用篇名查 OpenAlex 時，回來的篇名要像到這個程度才算同一篇。與 reference_lookup 同一個門檻，
 # 兩條路（摘要、全文）的證據標準必須一致，否則 Jev 和一般 LLM 拿到的東西會不一樣。
 _PMCID = re.compile(r"\bPMC\d+\b", re.IGNORECASE)
@@ -607,8 +628,13 @@ class FullTextFetcher:
     def fetch(self, meta: ReferenceMetadata) -> FullTextResult:
         key = reference_cache_key(meta)
         if not key:
-            return FullTextResult(status=FullTextStatus.NO_IDENTIFIER,
-                                  note="書目沒有 DOI、arXiv ID，也沒有篇名，無法定位全文")
+            # 失敗原因要分開寫。書目**有**網址、只是那個網址指不到特定一篇（被 PDF
+            # 切斷的 https://doi.org/10），跟書目根本沒有識別碼是兩回事；
+            # 混成同一句的話，之後看輸出的人會以為是解析沒抽到東西。
+            why = ("書目沒有 DOI、arXiv ID，也沒有篇名，無法定位全文"
+                   if not meta.url else
+                   f"書目只有一個指不到特定一篇的網址（{' '.join(meta.url.split())}），無法定位全文")
+            return FullTextResult(status=FullTextStatus.NO_IDENTIFIER, note=why)
         if self.cache is not None:
             cached = self.cache.get(key)
             if cached is not None:
@@ -910,6 +936,12 @@ class FullTextFetcher:
         url = _clean_url(meta.url)
         if not url:
             return None
+        if not url_identifies_work(url):
+            # 被 PDF 切斷的殘段（https://doi.org/10）或單純的首頁。抓下來一定不是
+            # 這一篇：DOI 解析器會回錯誤頁，首頁會回站台首頁。而這條路在沒有篇名時
+            # 不做核對就採用，所以放行等於直接產生假證據。
+            run.note(f"書目寫的網址指不到特定一篇（{url}），不拿它當全文來源")
+            return None
         if url in tried:
             # OpenAlex 給的位置裡已經有同一個網址，剛才的迴圈試過了
             run.note("書目寫的網址與剛才試過的開放存取位置相同，不重複下載")
@@ -1183,11 +1215,12 @@ def _converted(markdown: str, source: str, url: str, converter: str, note: str,
         return FullTextResult(status=FullTextStatus.TOO_SHORT, markdown=body, source=source,
                               url=url, converter=converter,
                               note="；".join(part for part in (note, short) if part))
-    if (min_chars > 0               # 明寫 min_chars=0 是放行開關，這條不可以蓋掉它
-            and converter in _LANDING_PAGE_CONVERTERS
-            and len(body) < LANDING_PAGE_MAX_CHARS
-            and _ABSTRACT_HEADING_RE.search(body)
-            and not _REFERENCE_SECTION_RE.search(body)):
+    short_html_page = (min_chars > 0    # 明寫 min_chars=0 是放行開關，這條不可以蓋掉它
+                       and converter in _LANDING_PAGE_CONVERTERS
+                       and len(body) < LANDING_PAGE_MAX_CHARS
+                       and not _REFERENCE_SECTION_RE.search(body))
+    has_abstract = bool(_ABSTRACT_HEADING_RE.search(body) or _ABSTRACT_ROW_RE.search(body))
+    if short_html_page and has_abstract:
         # 擋下來之後照常往下一條路走（通常是 PDF）。這裡的內容是真的摘要，
         # 所以回一個自己的狀態而不是 TOO_SHORT：取證層會把它當摘要證據用，
         # 不會把手上這一兩千字丟掉。它仍然不是全文，``ok`` 照樣是 False。
@@ -1196,6 +1229,17 @@ def _converted(markdown: str, source: str, url: str, converter: str, note: str,
         return FullTextResult(status=FullTextStatus.ABSTRACT_PAGE_ONLY, markdown=body,
                               source=source, url=url, converter=converter,
                               note="；".join(part for part in (note, landing) if part))
+    if short_html_page and not has_abstract:
+        labels = {match.group(1).casefold() for match in _RECORD_LABEL_RE.finditer(body)}
+        if len(labels) >= _MIN_RECORD_LABELS:
+            # 與著陸頁不同，這種頁面連摘要都沒有，整頁只有欄位與下載連結。
+            # 所以**不**留成摘要證據：留著等於把選單當成被引文獻的內容。
+            record = (f"轉出來 {len(body)} 字，只有 {len(labels)} 種書目著錄欄位"
+                      f"（{'、'.join(sorted(labels)[:4])} 等）、沒有摘要也沒有參考文獻，"
+                      f"是目錄頁不是全文")
+            return FullTextResult(status=FullTextStatus.TOO_SHORT, markdown=body,
+                                  source=source, url=url, converter=converter,
+                                  note="；".join(part for part in (note, record) if part))
     if min_chars > 0 and converter in _LANDING_PAGE_CONVERTERS and len(body) < LANDING_PAGE_MAX_CHARS:
         folded = body.casefold()
         hit = next((signal for signal in _PAYWALL_SIGNALS if signal in folded), "")
