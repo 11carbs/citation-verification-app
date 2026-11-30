@@ -212,9 +212,11 @@ def test_every_unverifiable_pair_is_accounted_for_by_a_named_reason():
     outcomes = classify_results(rows, "jev-v1")
 
     counts = count_categories(outcomes, 5)
-    reasons = unverifiable_reasons(outcomes, 5)
+    reasons = unverifiable_reasons(outcomes)
 
-    assert counts.unverifiable == 5  # 3 筆有結果 + 2 筆沒跑到
+    # 尚未執行是進度，不是「無法查核」這個結論
+    assert (counts.unverifiable, counts.not_run, counts.judged) == (3, 2, 3)
     assert sum(count for _, count in reasons) == counts.unverifiable
-    assert dict(reasons) == {"取不到全文與摘要": 1, "書目認不出篇名": 1,
-                             "判斷模型呼叫失敗": 1, "尚未執行": 2}
+    assert dict(reasons) == {"取不到全文與摘要": 1, "書目認不出篇名": 1, "判斷模型呼叫失敗": 1}
+    # 百分比以已執行的筆數為分母，否則只跑一部分時每一格都被稀釋
+    assert counts.share(counts.unverifiable) == 100.0

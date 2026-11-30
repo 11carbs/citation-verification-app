@@ -14,6 +14,7 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from dataclasses import dataclass
 
 from src.citation_parser import CitationParseError
+from src.claim_scope import apply_scoped_claims
 from src.document_conversion import ConversionError, convert_document
 from src.fulltext_sources import FullTextFetcher, ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
@@ -92,6 +93,7 @@ def initialize_state() -> None:
     st.session_state.setdefault("paper_file_id", "")
     st.session_state.setdefault("paper_error", "")
     st.session_state.setdefault("paper_review", None)
+    st.session_state.setdefault("paper_original_claims", {})
 
 
 def clear_form() -> None:
@@ -112,6 +114,7 @@ def clear_form() -> None:
     st.session_state.paper_file_id = ""
     st.session_state.paper_error = ""
     st.session_state.paper_review = None
+    st.session_state.paper_original_claims = {}
     st.session_state.show_results = False
     st.session_state.analysis_rows = []
     st.session_state.result_issues = []
@@ -355,7 +358,13 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
     config = {} if simulated else {
         name: read_api_key(name) for name in ("OPENROUTER_API_KEY", "OPENALEX_API_KEY", "S2_API_KEY")
     }
-    payload = json.loads(bundle.to_json_bytes())
+    # 一句引多篇時，把每一筆要負責的子句切出來再送去判斷。整句送的話，
+    # 只講到半句的那幾篇必然被判成不支持（10 篇測試論文有 66% 的配對是這種句子）。
+    payload, originals = apply_scoped_claims(json.loads(bundle.to_json_bytes()))
+    st.session_state.paper_original_claims = originals
+    if originals:
+        st.caption(f"{len(originals)} 筆引用來自「一句引多篇」的句子，"
+                   "已改成只比對該筆負責的子句；逐筆表會同時顯示原句。")
     bar = st.progress(0.0, text="正在準備比對")
     try:
         outcome, _ = run_web_review(
@@ -411,11 +420,16 @@ def result_table(rows) -> None:
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
         evidence = escape(row["來源證據"]) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
+        claim_cell = highlight_marker(row["引用句"], row["引用標記"])
+        if row.get("原句"):
+            # 一句多篇被切過，原句一定要並陳，人工才查得出切點對不對。
+            claim_cell += (f'<div style="color:#98A2B3;font-size:0.8rem;margin-top:6px">'
+                           f'原句：{highlight_marker(row["原句"], row["引用標記"])}</div>')
         cells.append(
             f'<tr style="border-top:1px solid #E4E7EC;vertical-align:top">'
             f'<td style="padding:10px 12px;width:14%">{badge}'
             f'<div style="color:#667085;font-size:0.82rem;margin-top:6px">{detail}</div></td>'
-            f'<td style="padding:10px 12px;width:28%">{highlight_marker(row["引用句"], row["引用標記"])}</td>'
+            f'<td style="padding:10px 12px;width:28%">{claim_cell}</td>'
             f'<td style="padding:10px 12px;width:26%">{reference}</td>'
             f'<td style="padding:10px 12px;width:32%">{evidence}</td></tr>'
         )
@@ -666,13 +680,18 @@ if _review is not None:
         _outcomes = classify_results(_review["results"], _method,
                                      pair_ids=_ready_ids, simulated=_simulated)
         _counts = count_categories(_outcomes, _total)
-        _rows = build_result_rows(_review["results"], _method, _outcomes)
+        _rows = build_result_rows(_review["results"], _method, _outcomes,
+                                  st.session_state.get("paper_original_claims"))
         _review_pairs = len(_bundle.review_pairs)
         with download:
             st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary",
                                file_name=f"{st.session_state.paper_name or 'paper'}-citation-results.csv",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
         category_cards(_counts.as_cards())
+        if _counts.not_run:
+            st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，上面四格的百分比以已執行的筆數為分母。"
+                    f"尚未執行 {_counts.not_run} 筆不計入四格——還沒跑到是進度，不是查不到。"
+                    "調高「本次查核幾筆」再按一次就會接著做。")
         st.caption("⚠️ 自動判斷可能出錯，請再人工確認。「嚴重錯誤」不一定代表作者引用有誤，仍需對照原文。"
                    "「無法查核」表示取不到被引文獻的全文或摘要，不代表文獻不存在，也不代表引用錯誤。")
         for name, definition in CATEGORY_DEFINITIONS:
@@ -683,7 +702,7 @@ if _review is not None:
             st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
                        "也不計入上面五格（五格的分母是送去比對的 "
                        f"{_total} 筆）。")
-        _reasons = unverifiable_reasons(_outcomes, _total)
+        _reasons = unverifiable_reasons(_outcomes)
         if _reasons:
             st.markdown("**無法查核的原因分布**（取不到來源、書目認不出、執行失敗是不同的事，分開記）")
             st.dataframe([{"原因": reason, "筆數": count} for reason, count in _reasons],
