@@ -19,6 +19,7 @@ from src.document_conversion import ConversionError, convert_document
 from src.fulltext_sources import FullTextFetcher, ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
+from src.sticky_default import follow_suggestion
 from src.result_table import (
     build_result_rows, filter_rows, highlight_marker, rows_to_csv_bytes,
 )
@@ -634,12 +635,19 @@ with st.container(border=True):
         suggested = batch * 3 * 3
         # key 一定要給：沒有 key 時 value 一變就是新 widget，使用者填的上限會被
         # 系統建議值靜默蓋掉，而這是真實模式唯一的費用煞車。
+        # 但有了 key，value= 就只在第一次有效，所以上限要自己跟著筆數走——
+        # 否則把筆數從 5 調到 69 之後，上限還停在 45，跑到第十幾筆就被自己的
+        # 煞車擋下來，畫面只說「請求上限已達」，看不出是筆數沒帶上去。
+        follow_suggestion(st.session_state, "paper_request_cap", suggested)
         entered = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
                                       min_value=0, value=suggested, step=10,
                                       key="paper_request_cap"))
         request_cap = entered or None
         st.caption(f"這次會跑 {batch} 筆，兩種判斷方法都跑。"
                    "達到上限會停下並保存進度，可以再按一次續跑。填 0 等於沒有費用上限。")
+        if request_cap and request_cap < suggested:
+            st.warning(f"上限 {request_cap} 低於這 {batch} 筆的概估需求 {suggested}，"
+                       "會跑到一半停下來。進度會保存，可以再按一次續跑。")
 
     start_label = f"開始比對（{batch} 筆）" if paper_selected else "開始比對"
     # 舊流程不擋按鈕：擋了的話 validate_required_inputs 的「請先貼上欲比對的段落」
