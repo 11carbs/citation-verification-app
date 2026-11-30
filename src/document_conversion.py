@@ -264,6 +264,7 @@ def convert_document(data: bytes, filename: str) -> ConvertedDocument:
                     raise ConversionError("ENCRYPTED_PDF", "PDF 需要密碼，請上傳可讀取版本。")
                 for page_number, page in enumerate(document, 1):
                     text_blocks = page.get_text("blocks", sort=True)
+                    table_boxes = [tuple(table.bbox) for table in page.find_tables().tables]
                     detailed = {block["number"]: block for block in page.get_text("dict")["blocks"]}
                     before = len(blocks)
                     superscripts: dict[int, list[tuple[str, tuple[float, ...]]]] = {}
@@ -302,7 +303,14 @@ def convert_document(data: bytes, filename: str) -> ConvertedDocument:
                                 text += "^{" + raised_text + "}"
                                 box = (min(box[0], raised_box[0]), min(box[1], raised_box[1]),
                                        max(box[2], raised_box[2]), max(box[3], raised_box[3]))
-                            add(text, f"page:{page_number}/block:{block[5]}", page_number, box)
+                            area = max(1, (box[2] - box[0]) * (box[3] - box[1]))
+                            in_table = any(
+                                max(0, min(box[2], table[2]) - max(box[0], table[0]))
+                                * max(0, min(box[3], table[3]) - max(box[1], table[1]))
+                                / area > 0.8 for table in table_boxes
+                            )
+                            locator = f"page:{page_number}/block:{block[5]}"
+                            add(text, locator + ("/table" if in_table else ""), page_number, box)
                     blocks[before:] = _order_pdf_page(blocks[before:], page.rect.width)
                     if len(blocks) == before:
                         warnings.append(f"第 {page_number} 頁無可擷取文字，可能需要 OCR。")

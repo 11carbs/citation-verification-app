@@ -280,6 +280,31 @@ Wang, T. (2024). A source. Journal.
     assert [pair.citation_marker for pair in outcome.pairs] == ["(Wang, 2024)"]
 
 
+def test_author_year_bibliography_ignores_bracketed_example_numbers():
+    paper = ("Example source [1] is shown in a figure. A result (Wang, 2024) is cited.\n\n"
+             "References\nWang, T. (2024). Actual source.\n"
+             "260. Springer, 2011. Continuation of another entry.")
+    outcome = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in outcome.pairs] == ["(Wang, 2024)"]
+    assert not any(ref.ref_id.startswith("ref_n_") for ref in outcome.references)
+
+
+def test_pdf_publisher_citation_sidebar_is_not_an_article_claim():
+    blocks = (
+        DocumentBlock("metadata", "Citation: Example et al. (2024). PLOS ONE 19(12): e0299976.",
+                      "page:1/block:1", 1, (36, 350, 185, 420)),
+        DocumentBlock("body", "A finding is supported [1].", "page:2/block:1", 2,
+                      (200, 100, 520, 125)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3,
+                      (200, 70, 350, 90)),
+        DocumentBlock("ref", "[1] A. Author. Actual source.", "page:3/block:2", 3,
+                      (200, 100, 520, 120)),
+    )
+    document = ConvertedDocument("doc-test", "paper.pdf", "pdf", "", blocks, (), "test")
+    outcome = extract_whole_paper(document)
+    assert [pair.citation_marker for pair in outcome.pairs] == ["[1]"]
+
+
 def test_ambiguous_author_year_is_not_arbitrarily_matched():
     paper = """A result was reported (Wang, 2024).
 
@@ -546,3 +571,259 @@ def test_numeric_range_and_year_suffix_journal_variants():
     author_result = extract_whole_paper(convert_pasted_paper(author))
     assert len(author_result.pairs) == 1
     assert author_result.pairs[0].reference.ref_id == "ref_a_001"
+
+
+def test_pdf_continuation_block_completes_cited_claim_and_preserves_both_locations():
+    blocks = (
+        DocumentBlock("block_1", "A method [1] improves", "page:1/block:1", 1,
+                      (70, 100, 280, 120)),
+        DocumentBlock("block_2", "performance on the benchmark.", "page:1/block:2", 1,
+                      (88, 123, 280, 139)),
+        DocumentBlock("block_3", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("block_4", "[1] A. Author. Study.", "page:2/block:2", 2,
+                      (70, 75, 290, 90)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].claim_text == "A method [1] improves performance on the benchmark."
+    assert result.pairs[0].block_ids == ("block_1", "block_2")
+
+
+def test_pdf_cross_page_grammatical_continuation_after_figure():
+    blocks = (
+        DocumentBlock("block_1", "The measures (Lin, 2004) are",
+                      "page:1/block:1", 1, (70, 720, 280, 760)),
+        DocumentBlock("figure", "Figure 1: Scores", "page:2/block:1", 2,
+                      (70, 80, 280, 180)),
+        DocumentBlock("block_2", "commonly used in evaluation.",
+                      "page:2/block:2", 2, (70, 240, 280, 270)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref", "Lin, C. (2004). A measure study.",
+                      "page:3/block:2", 3, (70, 75, 290, 100)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].claim_text == (
+        "The measures (Lin, 2004) are commonly used in evaluation.")
+    assert [location.page for location in result.pairs[0].source_locations] == [1, 2]
+
+
+def test_isolated_formula_numbers_are_not_cited_claims():
+    blocks = (
+        DocumentBlock("block_1", "(1)\n(2)", "page:1/block:1", 1,
+                      (70, 100, 100, 130)),
+        DocumentBlock("block_2", "A result (1) was reproduced.", "page:1/block:2", 1,
+                      (70, 150, 290, 170)),
+        DocumentBlock("block_3", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("block_4", "1. A. Author. Study.", "page:2/block:2", 2,
+                      (70, 75, 290, 90)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [pair.claim_text for pair in result.pairs] == ["A result (1) was reproduced."]
+
+
+def test_detected_pdf_table_rows_are_not_merged_into_a_claim():
+    blocks = (
+        DocumentBlock("block_1", "A prose finding [1].", "page:1/block:1", 1,
+                      (70, 50, 280, 70)),
+        DocumentBlock("block_2", "First row [1]\nSecond row [2]",
+                      "page:1/block:2/table", 1, (70, 100, 300, 140)),
+        DocumentBlock("block_3", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("block_4", "[1] First source.\n[2] Second source.",
+                      "page:2/block:2", 2, (70, 75, 290, 110)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [pair.claim_text for pair in result.pairs] == ["A prose finding [1]."]
+    assert any(issue.code == "TABLE_BLOCKS_EXCLUDED" for issue in result.issues)
+
+
+def test_layout_bibliography_multi_author_and_year_suffix_pair_separately():
+    blocks = (
+        DocumentBlock("body", "Earlier models (Brown et al., 2020; Touvron et al., 2023) "
+                      "had short contexts. The metric (Zhang et al., 2020b) was used.",
+                      "page:1/block:1", 1, (70, 100, 280, 170)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("brown", "Tom B. Brown, Benjamin Mann, Nick Ryder, and Melanie Subbiah. "
+                      "2020. Language models are few-shot learners.",
+                      "page:2/block:2", 2, (70, 80, 280, 115)),
+        DocumentBlock("touvron", "Hugo Touvron, Thibaut Lavril, and Gautier Izacard. "
+                      "2023. LLaMA: Open and efficient foundation language models.",
+                      "page:2/block:3", 2, (70, 130, 280, 165)),
+        DocumentBlock("zhang", "Tianyi Zhang, Varsha Kishore, and Felix Wu. 2020b. "
+                      "BERTScore. In ICLR 2020, April 2020.",
+                      "page:2/block:4", 2, (70, 180, 280, 215)),
+        DocumentBlock("indent", "OpenReview.net.", "page:2/block:5", 2,
+                      (85, 218, 280, 232)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [(pair.reference.ref_id if pair.reference else None)
+            for pair in result.pairs] == ["ref_a_001", "ref_a_002", "ref_a_003"]
+    assert result.references[0].authors[0] == "Brown"
+    assert result.references[2].year == "2020b"
+
+
+def test_plos_multiline_footer_does_not_contaminate_reference_or_doi():
+    blocks = (
+        DocumentBlock("body", "A finding [3].", "page:1/block:1", 1,
+                      (70, 90, 280, 115)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref", "3. A. Author. Study in Urban Climate. 2022; 45:101269.",
+                      "page:2/block:2", 2, (70, 90, 290, 115)),
+        DocumentBlock("footer", "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976\n"
+                      "December 6, 2024\n17 / 21", "page:2/block:3", 2,
+                      (36, 749, 576, 758)),
+        DocumentBlock("next_ref", "4. B. Author. Another study.",
+                      "page:3/block:1", 3, (70, 90, 290, 115)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert len(result.references) == 2
+    assert result.references[0].doi == ""
+    assert result.references[0].raw_text.endswith("45:101269.")
+
+
+def test_pdf_wrapped_doi_dot_and_short_suffix_are_preserved():
+    assert _repair_pdf_reference_url_gaps(
+        "doi: 10.1111/nph. 12253") == "doi: 10.1111/nph.12253"
+    assert _repair_pdf_reference_url_gaps(
+        "doi: 10.1016/j. jclinepi.2023.08.011") == (
+            "doi: 10.1016/j.jclinepi.2023.08.011")
+    assert _repair_pdf_reference_url_gaps("doi: 10.36850/mr5.") == "doi: 10.36850/mr5."
+
+    blocks = (
+        DocumentBlock("body", "A finding [1, 2].", "page:1/block:1", 1,
+                      (70, 80, 280, 110)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref1", "[1] A. Author. doi: 10.1016/j.\n"
+                      "jclinepi.2023.08.011", "page:2/block:2", 2,
+                      (70, 80, 290, 110)),
+        DocumentBlock("ref2", "[2] B. Author. doi: 10.36850/mr5.",
+                      "page:2/block:3", 2, (70, 125, 290, 145)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert [reference.doi for reference in result.references] == [
+        "10.1016/j.jclinepi.2023.08.011", "10.36850/mr5",
+    ]
+
+
+def test_pmlr_year_at_end_keeps_second_author_for_pairing():
+    blocks = (
+        DocumentBlock("body", "A recent result (Mahadevan & Mathioudakis, 2024) "
+                      "uses retraining.", "page:1/block:1", 1, (55, 80, 280, 110)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2,
+                      (55, 50, 160, 65)),
+        DocumentBlock("ref1", "Mahadevan, A. and Mathioudakis, M. Cost-aware "
+                      "retraining for machine learning. In ICML, 2024.",
+                      "page:2/block:2", 2, (55, 80, 280, 115)),
+        DocumentBlock("indent", "PMLR Proceedings.", "page:2/block:3", 2,
+                      (65, 118, 280, 130)),
+        DocumentBlock("ref2", "Zhang, Y. and Wang, B. Another study. In ICLR, 2023.",
+                      "page:2/block:4", 2, (55, 145, 280, 175)),
+        DocumentBlock("indent2", "Proceedings.", "page:2/block:5", 2,
+                      (65, 178, 280, 190)),
+        DocumentBlock("ref3", "Lee, C. and Kim, D. Third study. In ICML, 2022.",
+                      "page:2/block:6", 2, (55, 205, 280, 235)),
+        DocumentBlock("indent3", "Proceedings.", "page:2/block:7", 2,
+                      (65, 238, 280, 250)),
+        DocumentBlock("ref4", "Chen, E. and Li, F. Fourth study. In ICLR, 2021.",
+                      "page:2/block:8", 2, (55, 265, 280, 295)),
+        DocumentBlock("indent4", "Proceedings.", "page:2/block:9", 2,
+                      (65, 298, 280, 310)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].match_status == "matched"
+    assert result.references[0].authors[:2] == ("Mahadevan", "Mathioudakis")
+
+
+def test_author_count_resolves_same_surname_year_when_only_one_fits():
+    paper = (
+        "Li et al. (2024) used attribution. Pesaranghader and Viktor (2016) "
+        "used a detector. Pesaranghader et al. (2016) used a framework.\n\n"
+        "References\n"
+        "Li, X., & Ouyang, J. (2024). Survey.\n"
+        "Li, X., Cao, Y., & Pan, L. (2024). Attribution.\n"
+        "Pesaranghader, A., & Viktor, H. (2016). Detector.\n"
+        "Pesaranghader, A., Viktor, H., & Paquet, E. (2016). Framework."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.reference.ref_id for pair in result.pairs] == [
+        "ref_a_002", "ref_a_003", "ref_a_004",
+    ]
+
+
+def test_numbered_bibliography_matches_unique_narrative_author_year_and_possessive():
+    paper = (
+        "Hartig (1997) developed a scale. Han’s (2007) study followed. "
+        "Li et al. (2022) reported another result.\n\nReferences\n"
+        "40. Hartig T, Korpela K. Study. 1997;14:175–94.\n"
+        "70. Han K-T. Another study. 2007;39:529–56.\n"
+        "72. Li H, Browning M, et al. Review. 2023;856:159292."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.reference.ref_id if pair.reference else None for pair in result.pairs] == [
+        "ref_n_40", "ref_n_70", None,
+    ]
+    assert result.pairs[-1].match_status == "missing_reference"
+
+
+def test_chi_square_degrees_of_freedom_are_not_parenthesized_citations():
+    paper = (
+        "The test was significant: χ² (528) = 39784.978, p < .001 [19].\n\n"
+        "References\n19. A. Author. Statistics paper."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert [pair.citation_marker for pair in result.pairs] == ["[19]"]
+
+
+def test_cross_page_hyphenated_author_name_is_restored_for_pairing():
+    blocks = (
+        DocumentBlock("body1", "The approach by Ma-", "page:1/block:1", 1,
+                      (70, 700, 280, 740)),
+        DocumentBlock("body2", "hadevan & Mathioudakis (2024) uses retraining.",
+                      "page:2/block:1", 2, (70, 250, 280, 300)),
+        DocumentBlock("heading", "References", "page:3/block:1", 3,
+                      (70, 50, 160, 65)),
+        DocumentBlock("ref1", "Mahadevan, A. and Mathioudakis, M. A study. In ICML, 2024.",
+                      "page:3/block:2", 3, (70, 80, 280, 110)),
+        DocumentBlock("indent1", "PMLR Proceedings.", "page:3/block:3", 3,
+                      (80, 113, 280, 125)),
+        DocumentBlock("ref2", "Zhang, Y. and Wang, B. A study. In ICLR, 2023.",
+                      "page:3/block:4", 3, (70, 140, 280, 170)),
+        DocumentBlock("indent2", "Proceedings.", "page:3/block:5", 3,
+                      (80, 173, 280, 185)),
+        DocumentBlock("ref3", "Lee, C. and Kim, D. A study. In ICML, 2022.",
+                      "page:3/block:6", 3, (70, 200, 280, 230)),
+        DocumentBlock("ref4", "Chen, E. and Li, F. A study. In ICLR, 2021.",
+                      "page:3/block:7", 3, (70, 245, 280, 275)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].claim_text.startswith("The approach by Mahadevan")
+    assert result.pairs[0].reference.ref_id == "ref_a_001"
+
+
+def test_distant_narrative_author_year_and_explicit_number_are_one_pair():
+    paper = (
+        "Li et al. (2022) discuss natural landscapes and their effects [72].\n\n"
+        "References\n"
+        "72. Li H, Browning M, Rigolon A, et al. Beyond greenspace. "
+        "Sci Total Environ. 2023;856:159292."
+    )
+    result = extract_whole_paper(convert_pasted_paper(paper))
+    assert len(result.pairs) == 1
+    assert result.pairs[0].citation_marker == "[72]"
+    assert result.pairs[0].reference.ref_id == "ref_n_72"
+    assert any(issue.code == "CITATION_YEAR_MISMATCH" for issue in result.issues)
