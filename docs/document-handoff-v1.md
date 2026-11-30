@@ -39,6 +39,13 @@ ref_id 為字串，不要求數字編號，以容納作者年份、註釋等引�
 
 第二人需要確認：欄位命名、ref_id／block_id 的保存方式、缺失及歧義狀態；確認後才將此契約視為定案。
 
+2026-11-30 補：`reference` 的 title／doi／url 以前在交接處就被丟掉——`CitationPair`
+只帶 `ref_raw`，取證層只好拿整段原文自己再抽一次。現在 `CitationPair` 多了
+`ref_title`／`ref_doi`／`ref_url` 三個選用欄位，取證層有就優先用、沒有才自己抽，
+兩邊不一致時採用解析層的值並把本層抽到的寫進 note。三個欄位都有預設值，
+解析層還沒填之前行為不變。解析層看得到版面，取證層拿到的是攤平後的文字，
+所以這些欄位由解析層填品質較好：實測十篇 PDF，取證層自己只抽得到 90／696 條篇名。
+
 ### 可下載的批次交接檔
 
 `src/handoff_bundle.py` 的 `build_handoff_bundle(document, outcome)` 會驗證欄位與原文位置，再產生 `citation-batch.v1` JSON。側欄頁面另有同一批配對的預覽表與 UTF-8 BOM CSV，供人工檢查。

@@ -77,6 +77,18 @@ class CitationPair:
     citation_marker: str
     ref_number: int
     ref_raw: str
+    # 解析層已經抽好的被引文獻後設資料。契約 docs/document-handoff-v1.md 第 29 行寫
+    # reference 要含 title、doi、url，但這個物件以前只帶 ref_raw，所以那些欄位在
+    # 交接處就被丟掉，取證層只能拿整段原文自己用 regex 再抽一次。
+    #
+    # 解析層看得到版面（區塊、頁碼、bbox），取證層拿到的是攤平後的文字——攤平之後
+    # 斷行變空白、頁尾混進來，抽出來的品質一定比較差。所以有就優先用，沒有才自己抽。
+    #
+    # 三個都有預設值，填不填都不影響既有呼叫端；解析層還沒填之前行為與以前完全相同。
+    # 契約也寫明「沒有取得 metadata 時使用空欄位，不填造假的 DOI 或篇名」。
+    ref_title: str = ""
+    ref_doi: str = ""
+    ref_url: str = ""
     is_compound: bool = False
     match_status: ReferenceMatchStatus = ReferenceMatchStatus.MATCHED
     error_message: str = ""
