@@ -258,3 +258,43 @@ def test_a_run_that_stopped_half_way_says_so_instead_of_looking_complete(tmp_pat
 
     assert not app.exception
     assert any("沒有跑完" in text and "連續遇到限流" in text for text in texts(app, "warning"))
+
+
+def test_a_failed_comparison_clears_the_progress_bar_and_shows_the_reason(tmp_path, monkeypatch):
+    """留著一條停在「正在準備比對」的進度條，使用者會以為是卡住而不是失敗。"""
+    import src.stage_two_web as web
+
+    def boom(*args, **kwargs):
+        raise ValueError("測試用的失敗")
+
+    monkeypatch.setattr(web, "run_web_review", boom)
+    app = uploaded(tmp_path, monkeypatch)
+
+    start_button(app).click().run()
+
+    assert not app.exception
+    assert any("測試用的失敗" in text for text in texts(app, "error"))
+    # 頁首那條步驟進度條一直都在，要確認的是查核用的那條被收掉了
+    assert not any("正在準備比對" in (bar.text or "") for bar in app.progress)
+    assert [bar.text for bar in app.progress] == ["輸入 → 擷取引用 ✓ → 比對 → 結果 → 下載"]
+    assert app.session_state["paper_review"] is None
+
+
+def test_an_unexpected_failure_still_names_itself_instead_of_going_quiet(tmp_path, monkeypatch):
+    """只攔已知型別的話，畫面會變成沒結果、沒訊息、按鈕灰掉，看不出發生什麼事。"""
+    import src.whole_paper as whole_paper
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("")
+
+    monkeypatch.setattr(whole_paper, "extract_whole_paper", boom)
+    monkeypatch.setattr("app.extract_whole_paper", boom, raising=False)
+    app = opened(tmp_path, monkeypatch)
+    paper_uploader(app).set_value(("paper.pdf", paper_bytes("pdf"), "application/pdf")).run()
+
+    assert not app.exception
+    errors = texts(app, "error")
+    assert errors, "失敗時畫面上必須有訊息"
+    # 例外沒有訊息時也要給得出一句人看得懂的話，不能只印出型別
+    assert any("RuntimeError" in text and "沒有附帶訊息" in text for text in errors)
+    assert start_button(app).disabled

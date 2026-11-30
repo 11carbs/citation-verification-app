@@ -280,10 +280,15 @@ def extract_uploaded_paper(item) -> None:
         converted = convert_document(item.getvalue(), item.name)
         outcome = extract_whole_paper(converted)
         bundle = build_handoff_bundle(converted, outcome)
-    except (ConversionError, HandoffValidationError, ValueError) as error:
+    except Exception as error:
+        # 這裡攔所有例外，而且一定要留下講得出口的訊息。只攔幾種已知型別、或把
+        # 空字串寫進 paper_error 的話，畫面會變成「沒有擷取結果、沒有錯誤訊息、
+        # 按鈕按不下去」，使用者完全看不出發生什麼事。
+        code = getattr(error, "code", "")
+        detail = str(error).strip() or "沒有附帶訊息"
         st.session_state.paper_extraction = None
         st.session_state.paper_bundle = None
-        st.session_state.paper_error = str(error)
+        st.session_state.paper_error = f"{detail}（{type(error).__name__}{'：' + code if code else ''}）"
         return
     st.session_state.paper_extraction = outcome
     st.session_state.paper_bundle = bundle
@@ -335,12 +340,16 @@ def run_paper_review(bundle, simulated: bool, request_cap=None):
     }
     payload = json.loads(bundle.to_json_bytes())
     bar = st.progress(0.0, text="正在準備比對")
-    outcome, _ = run_web_review(
-        payload, ("jev-v1", "llm-direct"), max(1, len(bundle.ready_pairs)),
-        paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
-        progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
-    )
-    bar.empty()
+    try:
+        outcome, _ = run_web_review(
+            payload, ("jev-v1", "llm-direct"), max(1, len(bundle.ready_pairs)),
+            paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
+            progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
+        )
+    finally:
+        # 出錯時也要把進度條收掉。留著一條停在「正在準備比對」的進度條，
+        # 使用者會以為是卡住而不是失敗，不會去看下面的錯誤訊息。
+        bar.empty()
     return outcome
 
 
@@ -449,6 +458,10 @@ with st.container(border=True):
         st.session_state.paper_review = None
     if st.session_state.paper_error:
         st.error(f"這個檔案讀不出來：{st.session_state.paper_error}")
+    elif st.session_state.paper_name and st.session_state.paper_extraction is None:
+        # 不該發生，但真的發生時要講出來，不要只留一顆灰掉的按鈕。
+        st.error(f"「{st.session_state.paper_name}」已收到，但沒有產生擷取結果，也沒有錯誤訊息。"
+                 "請按「清除」後重新上傳；若重試仍然如此，請看 Manage app 的 log。")
 
     with st.expander("② 手動上傳被引文獻（備援，可不填）"):
         st.toggle(
