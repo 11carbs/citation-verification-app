@@ -45,7 +45,7 @@ from xml.etree import ElementTree
 
 import requests
 
-from src.reference_lookup import TITLE_MATCH, title_similarity
+from src.reference_lookup import TITLE_MATCH, normalize_title, title_similarity
 from src.reference_metadata import ReferenceMetadata, reference_cache_key
 
 OPENALEX_BASE = "https://api.openalex.org"
@@ -68,9 +68,44 @@ HOST_MIN_INTERVAL = {"arxiv.org": 3.1, "export.arxiv.org": 3.1}
 DEFAULT_RETRY_AFTER = 8.0
 MAX_TRACE_RECORDS = 500
 DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
+# 存進快取的是「結論」，不只是下載的位元組。判斷規則改了就要讓舊檔失效，
+# 否則同一筆 ref 會因為有沒有快取而得到不同的來源狀態。
+CACHE_SCHEMA_VERSION = 2
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
 MIN_FULL_TEXT_CHARS = 1000
+# 出版社的著陸頁（標題＋摘要＋書目）轉出來大約一兩千字，過得了上面那道門檻，
+# 於是來源欄會寫「拿到全文」，判斷端卻只拿到摘要。引用句的主張寫在內文而不在
+# 摘要時，這會變成「找不到支持」→ 假的「不支持」。
+LANDING_PAGE_MAX_CHARS = 3000
+# 著陸頁的正面特徵：有「Abstract」這個標題、全篇卻短，而且沒有參考文獻段。
+# 不可以反過來用「沒有章節標題就不是全文」，有些轉檔器轉出來的全文只有段落沒有標題。
+# 這條只對 HTML 那兩個轉檔器成立。PDF（docling）與手動上傳（passthrough）的短檔案
+# 多半是兩頁的 workshop paper、poster 或使用者自己抄的一段，寫成「出版社的著陸頁」
+# 是把失敗原因歸錯因；JATS 是全文庫的結構化內容，本來就不會回著陸頁。
+_LANDING_PAGE_CONVERTERS = ("trafilatura", "builtin_html")
+# 付費牆的試閱頁：標題加正文第一段，後面接訂閱選項。它跟著陸頁不同——
+# 著陸頁給的是一份完整的摘要，試閱給的是被切斷的正文開頭，缺的部分正是
+# 引用句的主張可能所在的地方。當成證據會得到假的「不支持」，所以不採用，
+# 照原路往下試，最後退回查摘要或記「無法查核」。
+_PAYWALL_SIGNALS = (
+    "access options", "subscribe to this journal", "rent or buy this article",
+    "buy this article", "purchase access", "get full journal access",
+    "this is a preview of subscription content", "institutional subscriptions",
+    "prices may be subject to local taxes", "sign in to read", "log in to view",
+    "to read this article", "unlock this article",
+)
+_ABSTRACT_HEADING_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:\d+\.?[ \t]*)?\**[ \t]*"
+    r"(?:graphical[ \t]+|structured[ \t]+)?abstract\**[ \t]*[:.]?[ \t]*(?:\n|$)",
+    re.IGNORECASE)
+# 要求它自己是一行標題。少了行尾這個條件，「References to earlier work are plentiful.」
+# 這種句子開頭就算有參考文獻段，整條著陸頁判斷會被無聲關掉。
+_REFERENCE_SECTION_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:\d+\.?[ \t]*)?\**[ \t]*"
+    r"(?:references?(?:[ \t]+list)?|bibliography|works[ \t]+cited|literature[ \t]+cited"
+    r"|notes|參考文獻|参考文献)\**[ \t]*[:.]?[ \t]*(?:\n|$)",
+    re.IGNORECASE)
 # 用篇名查 OpenAlex 時，回來的篇名要像到這個程度才算同一篇。與 reference_lookup 同一個門檻，
 # 兩條路（摘要、全文）的證據標準必須一致，否則 Jev 和一般 LLM 拿到的東西會不一樣。
 _PMCID = re.compile(r"\bPMC\d+\b", re.IGNORECASE)
@@ -87,7 +122,12 @@ class FullTextStatus(StrEnum):
     NO_IDENTIFIER = "書目沒有可查的識別碼或篇名"
     INTERNAL_ERROR = "程式內部錯誤"
     TOO_SHORT = "轉出來的內容不像全文"
+    ABSTRACT_PAGE_ONLY = "只取到著陸頁的摘要"
     PENDING = "待查詢"
+
+
+# 這兩種都是「拿到東西但不是全文」：要留著當退路，也要讓後面的路線繼續試。
+_KEEP_AS_FALLBACK = (FullTextStatus.TOO_SHORT, FullTextStatus.ABSTRACT_PAGE_ONLY)
 
 
 class _Unset:
@@ -475,6 +515,10 @@ class FullTextCache:
             return None
         if not isinstance(record, dict) or "status" not in record:
             return None
+        # 判斷規則改過之後，舊檔存的結論可能已經不成立（例如著陸頁當初被存成
+        # 「拿到全文」）。版本不符就當作沒有快取，重新取一次。
+        if record.get("schema") != CACHE_SCHEMA_VERSION:
+            return None
         try:
             status = FullTextStatus(record["status"])
         except ValueError:
@@ -498,6 +542,7 @@ class FullTextCache:
             self.folder.mkdir(parents=True, exist_ok=True)
             self._path(key).write_text(json.dumps({
                 "key": key,
+                "schema": CACHE_SCHEMA_VERSION,
                 "status": result.status.value,
                 "markdown": result.markdown,
                 "source": result.source,
@@ -687,6 +732,13 @@ class FullTextFetcher:
             if result is not None and result.ok:
                 return result
 
+        # 書目自己寫的網址放在所有權威來源之後（見 _from_bibliography_url）
+        tried = {_clean_url(location.get(field))
+                 for location in locations for field in ("landing_page_url", "pdf_url")}
+        from_bibliography = self._from_bibliography_url(meta, run, tried)
+        if from_bibliography is not None and from_bibliography.ok:
+            return from_bibliography
+
         # 收尾優先序：拿到檔案卻轉不出來 > 過程中出過錯 > 真的沒有 OA 全文。
         # 前兩種都不是「這篇沒有開放存取全文」，不可以當成實質結論。
         if run.fallback is not None:
@@ -781,7 +833,7 @@ class FullTextFetcher:
             run.keep(result)
             return result
         result = _converted(markdown, "europe_pmc_xml", url, "jats", "")
-        if result.status is FullTextStatus.TOO_SHORT:
+        if result.status in _KEEP_AS_FALLBACK:
             run.note(f"Europe PMC 的 XML {result.note}")
             run.keep(result)
             return result
@@ -823,24 +875,60 @@ class FullTextFetcher:
             run.keep(result)
             return result
         result = _converted(markdown, source, url, converter, "")
-        if result.status is FullTextStatus.TOO_SHORT:
+        if result.status in _KEEP_AS_FALLBACK:
             run.note(f"{url}：{result.note}")
             run.keep(result)
         return result
 
-    def _from_html_url(self, url: str, run: _Run) -> FullTextResult:
+    def _from_html_url(self, url: str, run: _Run, *, source: str = "oa_html",
+                       pdf_source: str = "oa_pdf", label: str = "出版社頁面") -> FullTextResult:
         download = self.downloader.get(url, accept="text/html")
         if not download.ok:
             run.had_error |= not _is_absence(download)
-            run.note(f"出版社頁面下載失敗（{_reason(download)}）")
-            return FullTextResult(status=FullTextStatus.FETCH_FAILED, source="oa_html", url=url)
+            run.note(f"{label}下載失敗（{_reason(download)}）")
+            return FullTextResult(status=FullTextStatus.FETCH_FAILED, source=source, url=url)
         if download.looks_like_pdf:
-            run.note("出版社頁面直接回傳 PDF")
-            return replace(self._from_pdf(download.body, "oa_pdf", url, run), resolved_url=download.resolved_url)
-        result = self._convert_html(download, url, run, source="oa_html")
+            run.note(f"{label}直接回傳 PDF")
+            return replace(self._from_pdf(download.body, pdf_source, url, run), resolved_url=download.resolved_url)
+        result = self._convert_html(download, url, run, source=source)
         if result.ok:
-            run.note("用出版社的 HTML 頁面取得全文")
+            run.note(f"用{label}的 HTML 取得全文")
         return result
+
+    def _from_bibliography_url(self, meta: ReferenceMetadata, run: _Run,
+                               tried: set[str]) -> FullTextResult | None:
+        """最後一條路：書目自己寫的網址。回 ``None`` 表示這條路不適用或不採用。
+
+        編號制書目常引用沒有 DOI 的東西（產品網站、廠商部落格、release note），
+        OpenAlex 與 Crossref 都查不到它們，網址是唯一取得內容的路。
+
+        排在所有權威來源之後，因為網址是作者手打的：可能寫錯、失效，或重導到首頁。
+        所以有篇名時一定要核對，不符就不採用——拿到別篇的內容卻標成「拿到全文」，
+        下游會變成假的「引用與來源不符」，那是最難查的一種錯。
+        """
+
+        url = _clean_url(meta.url)
+        if not url:
+            return None
+        if url in tried:
+            # OpenAlex 給的位置裡已經有同一個網址，剛才的迴圈試過了
+            run.note("書目寫的網址與剛才試過的開放存取位置相同，不重複下載")
+            return None
+
+        result = self._from_html_url(url, run, source="bib_url_html",
+                                     pdf_source="bib_url_pdf", label="書目寫的網址")
+        if not result.ok:
+            return result
+        if not meta.title:
+            # 部落格、產品頁、release note 沒有可核對的篇名。證據仍然可用，
+            # 但強度跟核對過的不一樣，要讓看輸出的人知道
+            run.note("用書目寫的網址取得內容；書目沒有篇名，未經篇名核對")
+            return result
+        if _page_title_matches(result.markdown, meta.title):
+            run.note("用書目寫的網址取得全文，篇名核對通過")
+            return result
+        run.note(f"{url} 的內容與書目篇名不符，不採用（可能是網址寫錯或重導到首頁）")
+        return None
 
     def _convert_html(self, download: Download, url: str, run: _Run, *, source: str) -> FullTextResult:
         started = time.monotonic()
@@ -853,7 +941,7 @@ class FullTextFetcher:
             run.keep(result)
             return result
         result = _converted(markdown, source, url, converter, "")
-        if result.status is FullTextStatus.TOO_SHORT:
+        if result.status in _KEEP_AS_FALLBACK:
             run.note(f"{url}：{result.note}")
             run.keep(result)
         return replace(result, resolved_url=download.resolved_url)
@@ -996,6 +1084,34 @@ def _best_arxiv_match(atom_xml: str, title: str,
     return "", ""
 
 
+# 沒有任何標題可比時才看篇名有沒有出現在開頭。範圍要小：篇名只要出現在
+# 這一頁的參考文獻列表裡就會誤中，而那代表「這頁引用了該篇」，不是「這頁就是該篇」。
+_TITLE_IN_OPENING_CHARS = 1500
+_MIN_TITLE_TOKENS_FOR_SUBSTRING = 4
+
+
+def _page_title_matches(markdown: str, title: str) -> bool:
+    """這一頁的內容看起來是不是這一篇。
+
+    有標題就以標題為準：網站把自己的名字放在 h1、文章篇名放在 h2 很常見，
+    所以要看前面幾個而不是只看第一個；但都不相符就是不相符，不可以再退到
+    字串比對去放行——那樣等於沒有核對。
+
+    只有在轉檔器完全沒輸出標題時才退到開頭那一段的字串比對，
+    而且篇名太短（少於四個詞）就寧可不採用：短篇名誤中的機會太大。
+    """
+
+    headings = [line.strip().lstrip("#").strip()
+                for line in markdown.splitlines()[:40] if line.strip().startswith("#")]
+    headings = [heading for heading in headings if heading]
+    if headings:
+        return any(title_similarity(title, heading) >= TITLE_MATCH for heading in headings)
+    normalized = normalize_title(title)
+    if len(normalized.split()) < _MIN_TITLE_TOKENS_FOR_SUBSTRING:
+        return False
+    return normalized in normalize_title(markdown[:_TITLE_IN_OPENING_CHARS])
+
+
 def _open_locations(work: dict) -> list[dict]:
     """把 best_oa_location 排在最前面，其餘只留標示為 OA 的位置。"""
 
@@ -1067,12 +1183,39 @@ def _converted(markdown: str, source: str, url: str, converter: str, note: str,
         return FullTextResult(status=FullTextStatus.TOO_SHORT, markdown=body, source=source,
                               url=url, converter=converter,
                               note="；".join(part for part in (note, short) if part))
+    if (min_chars > 0               # 明寫 min_chars=0 是放行開關，這條不可以蓋掉它
+            and converter in _LANDING_PAGE_CONVERTERS
+            and len(body) < LANDING_PAGE_MAX_CHARS
+            and _ABSTRACT_HEADING_RE.search(body)
+            and not _REFERENCE_SECTION_RE.search(body)):
+        # 擋下來之後照常往下一條路走（通常是 PDF）。這裡的內容是真的摘要，
+        # 所以回一個自己的狀態而不是 TOO_SHORT：取證層會把它當摘要證據用，
+        # 不會把手上這一兩千字丟掉。它仍然不是全文，``ok`` 照樣是 False。
+        landing = (f"轉出來 {len(body)} 字，只有摘要段、沒有參考文獻，"
+                   f"看起來是出版社的著陸頁；內容當摘要用，不算全文")
+        return FullTextResult(status=FullTextStatus.ABSTRACT_PAGE_ONLY, markdown=body,
+                              source=source, url=url, converter=converter,
+                              note="；".join(part for part in (note, landing) if part))
+    if min_chars > 0 and converter in _LANDING_PAGE_CONVERTERS and len(body) < LANDING_PAGE_MAX_CHARS:
+        folded = body.casefold()
+        hit = next((signal for signal in _PAYWALL_SIGNALS if signal in folded), "")
+        if hit:
+            paywall = (f"轉出來 {len(body)} 字，頁面上有訂閱或購買選項（「{hit}」），"
+                       f"是付費牆的試閱片段不是全文")
+            return FullTextResult(status=FullTextStatus.TOO_SHORT, markdown=body,
+                                  source=source, url=url, converter=converter,
+                                  note="；".join(part for part in (note, paywall) if part))
     return FullTextResult(status=FullTextStatus.GOT_FULL_TEXT, markdown=body,
                           source=source, url=url, converter=converter, note=note)
 
 
 def _with_note(result: FullTextResult, run: _Run) -> FullTextResult:
-    note = "；".join(part for part in (run.text, result.note) if part)
+    # 被留成退路的結果，它的 note 在 run 裡已經記過一次（_convert_html 會 run.note
+    # 再 run.keep）。兩邊都接上去會讓同一句印兩次，人工查核讀起來吃力。
+    parts = [part for part in (run.text, result.note) if part]
+    if len(parts) == 2 and parts[1] in parts[0]:
+        parts.pop()
+    note = "；".join(parts)
     return replace(result, note=note)
 
 

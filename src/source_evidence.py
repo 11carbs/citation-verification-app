@@ -236,6 +236,22 @@ class EvidenceResolver:
             self._cache[memo] = evidence
             return evidence
 
+        # 著陸頁拿到的就是摘要。這裡不查摘要來源也不丟掉它：手上已經有這一段，
+        # 再去查一次只會多花請求，而丟掉會讓這一列變成「無法查核」。
+        if full.status is FullTextStatus.ABSTRACT_PAGE_ONLY and full.markdown.strip():
+            notes = [f"全文：{full.status.value}" + (f"（{full.note}）" if full.note else "")]
+            if manual_note:
+                notes.insert(0, manual_note)
+            if match_note:
+                notes.append(match_note)
+            evidence = SourceEvidence(
+                ref_number=pair.ref_number, text=full.markdown.strip(),
+                basis=EvidenceBasis.ABSTRACT, source=full.source, url=full.url,
+                converter=full.converter, note="；".join(notes), full_text=full,
+            )
+            self._cache[memo] = evidence
+            return evidence
+
         reference = self._lookup_abstract(pair)
         notes = [_combined_note(full, reference)]
         if manual_note:
