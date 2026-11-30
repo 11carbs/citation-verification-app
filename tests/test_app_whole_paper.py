@@ -343,3 +343,31 @@ def test_extraction_shows_a_spinner_so_it_does_not_look_frozen(tmp_path, monkeyp
 
     assert not app.exception
     assert any("擷取" in text for text in seen), seen
+
+
+def test_only_the_chosen_number_of_pairs_is_compared(tmp_path, monkeypatch):
+    """整篇一次跑完動輒十幾分鐘，使用者要能先跑少量確認流程。"""
+    app = uploaded(tmp_path, monkeypatch, claims=3)
+    batch = next(field for field in app.number_input if "本次查核幾筆" in field.label)
+    assert batch.value == 3  # min(5, ready)
+
+    batch.set_value(1).run()
+    assert start_button(app).label == "開始比對（1 筆）"
+    start_button(app).click().run()
+
+    assert not app.exception
+    results = app.session_state["paper_review"]["results"]
+    assert len({row["case"]["pair_id"] for row in results
+                if row["status"] != "review_required"}) == 1
+
+
+def test_the_pairs_that_were_not_run_are_reported_as_not_yet_run(tmp_path, monkeypatch):
+    """沒跑到的筆數要寫成「尚未執行」，不可以混進其他無法查核的原因。"""
+    app = uploaded(tmp_path, monkeypatch, claims=3)
+    next(field for field in app.number_input if "本次查核幾筆" in field.label).set_value(1).run()
+    start_button(app).click().run()
+
+    assert not app.exception
+    reasons = [frame.value for frame in app.dataframe if "原因" in str(frame.value)]
+    assert reasons, "無法查核的原因分布表沒有出現"
+    assert "尚未執行" in str(reasons[0])
