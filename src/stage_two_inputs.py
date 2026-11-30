@@ -405,6 +405,9 @@ def read_inputs(paths: list[Path], *, trusted_evidence: frozenset[str] = frozens
             schema = payload.get("schema_version")
             if schema == "citation-batch.v1":
                 cases = _from_batch(payload)
+            elif schema == "citation-dataset-import.v1":
+                from src.stage_two_datasets import read_dataset_inputs
+                cases = read_dataset_inputs(payload)
             elif schema in ("stage-two-evidence.v1", SNAPSHOT_VERSION):
                 cases = _from_frozen(payload, pinned=sha256(raw).hexdigest() in trusted_evidence)
             else:

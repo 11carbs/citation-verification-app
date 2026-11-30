@@ -19,7 +19,7 @@ from xml.etree.ElementTree import ParseError
 
 from src.abstract_sources import doi_value
 from src.evidence_retrieval import find_evidence
-from src.fulltext_sources import ARXIV_API, FullTextCache, FullTextResult, FullTextStatus
+from src.fulltext_sources import ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
 from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, title_similarity
 from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
@@ -45,7 +45,7 @@ class StageTwoFullTextCache(FullTextCache):
             self.folder.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.folder, delete=False) as handle:
                 temp = Path(handle.name)
-                json.dump({"status": result.status.value, "markdown": result.markdown,
+                json.dump({"schema": CACHE_SCHEMA_VERSION, "status": result.status.value, "markdown": result.markdown,
                            "source": result.source, "url": result.url, "converter": result.converter,
                            "note": result.note, "resolved_url": result.resolved_url}, handle, ensure_ascii=False)
             os.replace(temp, self._path(key))
@@ -276,9 +276,24 @@ class LegacyEvidenceProvider:
         full_url = full.resolved_url or full.url
         actual_arxiv = arxiv_locator(full_url)
         full_relation = arxiv_version_relation(requested_version or _arxiv_work(meta.arxiv_id), actual_arxiv)
-        if full.ok and (full_relation == "conflict" or _identifier_conflicts(meta, extract_reference_metadata(full_url))):
+        has_content = full.ok or full.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+        if has_content and (full_relation == "conflict" or _identifier_conflicts(meta, extract_reference_metadata(full_url))):
             return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full_url, identity_status="source_mismatch",
                                     note="全文來源的識別碼或明列版次與書目衝突", acquisition="live_fulltext", **base)
+        # Follow the second person's explicit downgrade, without reclassifying a
+        # catalogue/paywall as evidence or discarding a real landing-page abstract.
+        if (full.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+                and full.markdown.strip() and len(full.markdown) <= MAX_EVIDENCE_CHARS):
+            counted_as = linked
+            if requested_version and full_relation != "matched":
+                counted_as = "source_version_unverified"
+                notes.append("摘要頁未提供足以核對 arXiv 版次的最終來源資訊")
+            return EvidenceSnapshot(
+                EvidenceBasis.ABSTRACT, full.markdown.strip(), full.source, full_url,
+                ({"section": "Abstract landing page"},), abstract_status="got_abstract_from_landing",
+                retrieval_status="not_applicable_abstract", note="；".join(notes),
+                converter=full.converter, identity_status=counted_as, acquisition="live_abstract_page", **base,
+            )
         if full.ok and len(full.markdown) > MAX_FULLTEXT_CHARS:
             retrieval_status = "fulltext_size_limit"
             notes.append("全文超出檢索字數上限，嘗試摘要")

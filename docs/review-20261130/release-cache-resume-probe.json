@@ -1,0 +1,8 @@
+{
+  "schema": 4,
+  "old_schema3_rejected": true,
+  "changed_code_cannot_resume_live_checkpoint": true,
+  "probe_model_calls": 0,
+  "probe_source_calls": 0,
+  "synthetic_cache_not_used_as_research_evidence": true
+}

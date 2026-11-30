@@ -1,0 +1,1315 @@
+[
+  {
+    "case": {
+      "document_id": "doc_062e85be5f33f338",
+      "pair_id": "pair_0026",
+      "ref_id": "ref_a_012",
+      "claim_id": "claim_0015",
+      "citation_group_id": "claim_0015",
+      "claim_text": "LFQA with Citations To produce citations alongside a response, the generation can be conditioned on a few high-quality in-context examples with embedded citations (Gao et al., 2023b; Li et al., 2023).",
+      "citation_marker": "(Gao et al., 2023b; Li et al., 2023)",
+      "ref_raw": "Tianyu Gao, Howard Yen, Jiatong Yu, and Danqi Chen. 2023b. Enabling large language models to generate text with citations. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing, pages 6465–6488, Singapore. Association for Computational Linguistics.",
+      "title": "",
+      "doi": "",
+      "url": "",
+      "authors": [
+        "Gao",
+        "Yen",
+        "Yu",
+        "Chen"
+      ],
+      "year": "2023b",
+      "context": "LFQA with Citations To produce citations alongside a response, the generation can be conditioned on a few high-quality in-context examples with embedded citations (Gao et al., 2023b; Li et al., 2023). In contrast, Gao et al. (2023a); Bohnet et al. (2022) propose to edit an already generated",
+      "source_locations": [
+        {
+          "bbox": [
+            70.85653686523438,
+            694.6259155273438,
+            290.9429626464844,
+            775.9141845703125
+          ],
+          "block_id": "block_0042",
+          "line_end": 4,
+          "line_start": 1,
+          "locator": "page:2/block:3",
+          "page": 2
+        }
+      ],
+      "reference_locations": [
+        {
+          "bbox": [
+            70.85653686523438,
+            730.7650146484375,
+            290.878662109375,
+            742.7705688476562
+          ],
+          "block_id": "block_0328",
+          "line_end": 1,
+          "line_start": 1,
+          "locator": "page:11/block:15",
+          "page": 11
+        },
+        {
+          "bbox": [
+            81.76608276367188,
+            741.7235107421875,
+            290.7926025390625,
+            775.5386352539062
+          ],
+          "block_id": "block_0330",
+          "line_end": 2,
+          "line_start": 1,
+          "locator": "page:11/block:16",
+          "page": 11
+        },
+        {
+          "bbox": [
+            316.74481201171875,
+            72.59915161132812,
+            526.0783081054688,
+            95.56421661376953
+          ],
+          "block_id": "block_0292",
+          "line_end": 1,
+          "line_start": 1,
+          "locator": "page:11/block:17",
+          "page": 11
+        }
+      ],
+      "match_status": "matched",
+      "error_message": "",
+      "candidate_ref_ids": []
+    },
+    "before_reference": {
+      "arxiv_id": "",
+      "cache_hit": false,
+      "doi": "10.18653/v1/2023.emnlp-main.398",
+      "first_author": "Tianyu Gao",
+      "identity_state": "checked",
+      "identity_status": "crossref_match",
+      "note": "Crossref 相關性 126.6",
+      "publication_year": 2023,
+      "requests": [
+        {
+          "elapsed_ms": 1766,
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "method": "GET",
+          "sent": true,
+          "source": "stage-two-cli",
+          "status": 200,
+          "utc": "2026-11-29T07:01:17.305+00:00"
+        }
+      ],
+      "source_identity": "doi:10.18653/v1/2023.emnlp-main.398",
+      "timing": {
+        "bibliography_retry_attempts": 0,
+        "bibliography_wait_seconds": 0.0
+      },
+      "title": "Enabling Large Language Models to Generate Text with Citations",
+      "title_source": "crossref",
+      "url": "",
+      "version": "c3b546c91592801a907a33ecfafbb46f2dcb9b34d9498c53d5b0a6284ee62aae"
+    },
+    "before_evidence": {
+      "abstract_requests": [],
+      "abstract_status": "not_attempted",
+      "acquisition": "live_fulltext",
+      "basis": "全文",
+      "cache_hits": {
+        "abstract": null,
+        "fulltext": false
+      },
+      "converter": "builtin_html",
+      "fulltext_requests": [
+        {
+          "bytes": 3021,
+          "endpoint": "https://api.openalex.org/works/doi:10.18653/v1/2023.emnlp-main.398",
+          "sent": true,
+          "status": 200
+        },
+        {
+          "bytes": 43189,
+          "endpoint": "https://doi.org/10.18653/v1/2023.emnlp-main.398",
+          "sent": true,
+          "status": 200
+        }
+      ],
+      "fulltext_status": "got_full_text",
+      "identity_status": "linked_to_checked_reference",
+      "locations": [
+        {
+          "section": "Enabling Large Language Models to Generate Text with Citations",
+          "text": "Our experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time."
+        },
+        {
+          "section": "Enabling Large Language Models to Generate Text with Citations",
+          "text": "Our experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time."
+        },
+        {
+          "section": "Enabling Large Language Models to Generate Text with Citations",
+          "text": "Our experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time."
+        },
+        {
+          "section": "Enabling Large Language Models to Generate Text with Citations",
+          "text": "Our experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement{---}For example, on the ELI5 dataset, even the best models lack complete citation support 50{\\%} of the time."
+        },
+        {
+          "section": "Enabling Large Language Models to Generate Text with Citations",
+          "text": "Enabling Large Language Models to Generate Text with Citations."
+        }
+      ],
+      "note": "用出版社的 HTML 頁面取得全文；略過 7 段非內文片段（References、致謝、表格分隔線等）；引用句 11 個關鍵詞只命中 2 個（18%，門檻 50% 且至少 2 個）；段落僅供人工檢查",
+      "retrieval_status": "weak_match",
+      "source": "oa_html",
+      "source_identity": "doi:10.18653/v1/2023.emnlp-main.398",
+      "source_version": "c3b546c91592801a907a33ecfafbb46f2dcb9b34d9498c53d5b0a6284ee62aae",
+      "text": "Our experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time.\n\nOur experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time.\n\nOur experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time.\n\nOur experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement{---}For example, on the ELI5 dataset, even the best models lack complete citation support 50{\\%} of the time.\n\nEnabling Large Language Models to Generate Text with Citations.",
+      "timing": {
+        "fulltext_download_seconds": 5.672000000005937,
+        "fulltext_fetch_convert_seconds": 5.718000000008033,
+        "fulltext_retry_attempts": 0,
+        "fulltext_wait_seconds": 0.0,
+        "markdown_conversion_seconds": 0.046000000002095476,
+        "passage_retrieval_seconds": 0.0629999999946449
+      },
+      "url": "https://aclanthology.org/2023.emnlp-main.398/"
+    },
+    "reference": {
+      "title": "Enabling Large Language Models to Generate Text with Citations",
+      "doi": "10.18653/v1/2023.emnlp-main.398",
+      "url": "",
+      "identity_status": "crossref_match",
+      "note": "Crossref 相關性 126.6",
+      "arxiv_id": "",
+      "first_author": "Tianyu Gao",
+      "publication_year": 2023,
+      "requests": [
+        {
+          "utc": "2026-11-30T04:49:16.616+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "sent": true,
+          "status": 200,
+          "elapsed_ms": 12656
+        }
+      ],
+      "version": "c3b546c91592801a907a33ecfafbb46f2dcb9b34d9498c53d5b0a6284ee62aae",
+      "title_source": "crossref",
+      "cache_hit": false,
+      "timing": {
+        "bibliography_wait_seconds": 0.0,
+        "bibliography_retry_attempts": 0
+      }
+    },
+    "evidence": {
+      "basis": "摘要",
+      "text": "## Abstract\n\nLarge language models (LLMs) have emerged as a widely-used tool for information seeking, but their generated outputs are prone to hallucination. In this work, our aim is to allow LLMs to generate text with citations, improving their factual correctness and verifiability. Existing work mainly relies on commercial search engines and human evaluation, making it challenging to reproduce and compare different modeling approaches. We propose ALCE, the first benchmark for Automatic LLMs’ Citation Evaluation. ALCE collects a diverse set of questions and retrieval corpora and requires building end-to-end systems to retrieve supporting evidence and generate answers with citations. We develop automatic metrics along three dimensions—fluency, correctness, and citation quality—and demonstrate their strong correlation with human judgements. Our experiments with state-of-the-art LLMs and novel prompting strategies show that current systems have considerable room for improvement—For example, on the ELI5 dataset, even the best models lack complete citation support 50% of the time. Our analyses further highlight promising future directions, including developing better retrievers, advancing long-context LLMs, and improving the ability to synthesize information from multiple sources.",
+      "source": "oa_html",
+      "url": "https://aclanthology.org/2023.emnlp-main.398/",
+      "locations": [
+        {
+          "section": "Abstract landing page"
+        }
+      ],
+      "fulltext_status": "abstract_page_only",
+      "abstract_status": "got_abstract_from_landing",
+      "retrieval_status": "not_applicable_abstract",
+      "note": "官方書目頁明確摘要欄位；書目匯出、選單及重複摘要不算全文；本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）；本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）",
+      "fulltext_requests": [
+        {
+          "endpoint": "https://api.openalex.org/works/doi:10.18653/v1/2023.emnlp-main.398",
+          "sent": true,
+          "status": 200,
+          "bytes": 3021
+        },
+        {
+          "endpoint": "https://doi.org/10.18653/v1/2023.emnlp-main.398",
+          "sent": true,
+          "status": 200,
+          "bytes": 43189
+        },
+        {
+          "endpoint": "https://aclanthology.org/2023.emnlp-main.398.pdf",
+          "sent": true,
+          "status": 200,
+          "bytes": 481920
+        },
+        {
+          "endpoint": "https://arxiv.org/pdf/2305.14627",
+          "sent": true,
+          "status": 200,
+          "bytes": 611779
+        }
+      ],
+      "abstract_requests": [],
+      "converter": "builtin_html",
+      "identity_status": "linked_to_checked_reference",
+      "source_identity": "doi:10.18653/v1/2023.emnlp-main.398",
+      "source_version": "c3b546c91592801a907a33ecfafbb46f2dcb9b34d9498c53d5b0a6284ee62aae",
+      "acquisition": "live_abstract_page",
+      "timing": {
+        "fulltext_fetch_convert_seconds": 7.51600000000326,
+        "fulltext_download_seconds": 7.5,
+        "markdown_conversion_seconds": 0.01600000000325963,
+        "fulltext_wait_seconds": 0.0,
+        "fulltext_retry_attempts": 0
+      },
+      "cache_hits": {
+        "fulltext": false,
+        "abstract": null
+      }
+    },
+    "seconds": 20.187999999994645,
+    "cache_policy": "new provider; cache=None; no old evidence checkpoint",
+    "model_calls": 0
+  },
+  {
+    "case": {
+      "document_id": "doc_062e85be5f33f338",
+      "pair_id": "pair_0084",
+      "ref_id": "ref_a_003",
+      "claim_id": "claim_0051",
+      "citation_group_id": "claim_0051",
+      "claim_text": "Finally, we evaluate against open-source models, including Self-RAG 7B (Asai et al., 2024), based on Llama2, and Blueprint (BP) (Fierro et al., 2024), based on T5-3B.",
+      "citation_marker": "(Asai et al., 2024)",
+      "ref_raw": "Akari Asai, Zeqiu Wu, Yizhong Wang, Avirup Sil, and Hannaneh Hajishirzi. 2024. Self-RAG: Learning to retrieve, generate, and critique through self-reflection. In The Twelfth International Conference on Learning Representations.",
+      "title": "",
+      "doi": "",
+      "url": "",
+      "authors": [
+        "Asai",
+        "Wu",
+        "Wang",
+        "Sil",
+        "Hajishirzi"
+      ],
+      "year": "2024",
+      "context": "tations, in-context prompting uses 2 randomly sampled instances. We further compare against the best results of AGREE (Ye et al., 2024) which use PaLM 2’s text-bison-001. Finally, we evaluate against open-source models, including Self-RAG 7B (Asai et al., 2024), based on Llama2, and Blueprint (BP) (Fierro et al., 2024), based on T5-3B.",
+      "source_locations": [
+        {
+          "bbox": [
+            306.144287109375,
+            310.71148681640625,
+            526.2379150390625,
+            418.7063293457031
+          ],
+          "block_id": "block_0193",
+          "line_end": 4,
+          "line_start": 3,
+          "locator": "page:6/block:5",
+          "page": 6
+        }
+      ],
+      "reference_locations": [
+        {
+          "bbox": [
+            306.144287109375,
+            617.7833251953125,
+            524.421142578125,
+            629.7888793945312
+          ],
+          "block_id": "block_0282",
+          "line_end": 1,
+          "line_start": 1,
+          "locator": "page:10/block:13",
+          "page": 10
+        },
+        {
+          "bbox": [
+            316.74481201171875,
+            628.742919921875,
+            526.1659545898438,
+            673.6270751953125
+          ],
+          "block_id": "block_0284",
+          "line_end": 4,
+          "line_start": 1,
+          "locator": "page:10/block:14",
+          "page": 10
+        }
+      ],
+      "match_status": "matched",
+      "error_message": "",
+      "candidate_ref_ids": []
+    },
+    "before_reference": {
+      "arxiv_id": "",
+      "cache_hit": false,
+      "doi": "",
+      "first_author": "Akari Asai",
+      "identity_state": "check_failed",
+      "identity_status": "low_score",
+      "note": "相關性 42.6 低於門檻 90",
+      "publication_year": 2024,
+      "requests": [
+        {
+          "elapsed_ms": 454,
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "method": "GET",
+          "sent": true,
+          "source": "stage-two-cli",
+          "status": 200,
+          "utc": "2026-11-29T07:01:28.825+00:00"
+        }
+      ],
+      "source_identity": "bibliography:18f65bc7658ddd47df124b978a4c8b446d93c86e5cacf6a4224df8c47be331c1",
+      "timing": {
+        "bibliography_retry_attempts": 0,
+        "bibliography_wait_seconds": 0.0
+      },
+      "title": "Self-RAG: Learning to retrieve, generate, and critique through self-reflection",
+      "title_source": "bibliography",
+      "url": "",
+      "version": ""
+    },
+    "before_evidence": {
+      "abstract_requests": [],
+      "abstract_status": "not_attempted",
+      "acquisition": "live_fulltext",
+      "basis": "全文",
+      "cache_hits": {
+        "abstract": null,
+        "fulltext": false
+      },
+      "converter": "builtin_html",
+      "fulltext_requests": [
+        {
+          "bytes": 10774,
+          "endpoint": "https://api.openalex.org/works",
+          "sent": true,
+          "status": 200
+        },
+        {
+          "bytes": 9827,
+          "endpoint": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/25f7be9694d7b32d5cc670927b8091e1-Abstract-Conference.html",
+          "sent": true,
+          "status": 200
+        }
+      ],
+      "fulltext_status": "got_full_text",
+      "identity_status": "source_unchecked",
+      "locations": [
+        {
+          "section": "Abstract",
+          "text": "Experiments show that Self-RAG (7B and 13B parameters) significantly outperforms state-of-the-art LLMs and retrieval-augmented models on a diverse set of tasks."
+        },
+        {
+          "section": "Abstract",
+          "text": "Specifically, Self-RAG outperforms ChatGPT and retrieval-augmented Llama2-chat on Open-domain QA, reasoning, and fact verification tasks, and it shows significant gains in improving factuality and citation accuracy for long-form generations relative to these models."
+        },
+        {
+          "section": "Abstract",
+          "text": "Our code and trained models are available at https://selfrag.github.io/"
+        },
+        {
+          "section": "",
+          "text": "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection"
+        },
+        {
+          "section": "Abstract",
+          "text": "We introduce a new framework called Self-Reflective Retrieval-Augmented Generation (Self-RAG) that enhances an LM's quality and factuality through retrieval and self-reflection."
+        }
+      ],
+      "note": "用出版社的 HTML 頁面取得全文；略過 2 段非內文片段（References、致謝、表格分隔線等）；引用句 13 個關鍵詞只命中 3 個（23%，門檻 50% 且至少 2 個）；段落僅供人工檢查",
+      "retrieval_status": "weak_match",
+      "source": "oa_html",
+      "source_identity": "bibliography:18f65bc7658ddd47df124b978a4c8b446d93c86e5cacf6a4224df8c47be331c1",
+      "source_version": "",
+      "text": "Experiments show that Self-RAG (7B and 13B parameters) significantly outperforms state-of-the-art LLMs and retrieval-augmented models on a diverse set of tasks.\n\nSpecifically, Self-RAG outperforms ChatGPT and retrieval-augmented Llama2-chat on Open-domain QA, reasoning, and fact verification tasks, and it shows significant gains in improving factuality and citation accuracy for long-form generations relative to these models.\n\nOur code and trained models are available at https://selfrag.github.io/\n\nSelf-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection\n\nWe introduce a new framework called Self-Reflective Retrieval-Augmented Generation (Self-RAG) that enhances an LM's quality and factuality through retrieval and self-reflection.",
+      "timing": {
+        "fulltext_download_seconds": 1.8429999999934807,
+        "fulltext_fetch_convert_seconds": 1.8589999999967404,
+        "fulltext_retry_attempts": 0,
+        "fulltext_wait_seconds": 0.0,
+        "markdown_conversion_seconds": 0.0,
+        "passage_retrieval_seconds": 0.01600000000325963
+      },
+      "url": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/25f7be9694d7b32d5cc670927b8091e1-Abstract-Conference.html"
+    },
+    "reference": {
+      "title": "Self-RAG: Learning to retrieve, generate, and critique through self-reflection",
+      "doi": "",
+      "url": "",
+      "identity_status": "low_score",
+      "note": "相關性 42.6 低於門檻 90",
+      "arxiv_id": "",
+      "first_author": "Akari Asai",
+      "publication_year": 2024,
+      "requests": [
+        {
+          "utc": "2026-11-30T04:49:36.821+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "sent": true,
+          "status": 200,
+          "elapsed_ms": 11391
+        }
+      ],
+      "version": "",
+      "title_source": "bibliography",
+      "cache_hit": false,
+      "timing": {
+        "bibliography_wait_seconds": 0.0,
+        "bibliography_retry_attempts": 0
+      }
+    },
+    "evidence": {
+      "basis": "摘要",
+      "text": "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection\n\nBibtexPaper\n\n## Abstract\n\nDespite their remarkable capabilities, large language models (LLMs) often produce responses containing factual inaccuracies due to their sole reliance on the parametric knowledge they encapsulate. Retrieval-Augmented Generation (RAG), an ad hoc approach that augments LMs with retrieval of relevant knowledge, decreases such issues. However, indiscriminately retrieving and incorporating a fixed number of retrieved passages, regardless of whether retrieval is necessary, or passages are relevant, diminishes LM versatility or can lead to unhelpful response generation. We introduce a new framework called Self-Reflective Retrieval-Augmented Generation (Self-RAG) that enhances an LM's quality and factuality through retrieval and self-reflection. Our framework trains a single arbitrary LM that adaptively retrieves passages on-demand, and generates and reflects on retrieved passages and its generations using special tokens, called {\\it reflection} tokens. Generating reflection tokens makes the LM controllable during the inference phase, enabling it to tailor its behavior to diverse task requirements. Experiments show that Self-RAG (7B and 13B parameters) significantly outperforms state-of-the-art LLMs and retrieval-augmented models on a diverse set of tasks. Specifically, Self-RAG outperforms ChatGPT and retrieval-augmented Llama2-chat on Open-domain QA, reasoning, and fact verification tasks, and it shows significant gains in improving factuality and citation accuracy for long-form generations relative to these models. Our code and trained models are available at https://selfrag.github.io/\n\n#### Name Change Policy\n\n×\n\nRequests for name changes in the electronic proceedings will be accepted with no questions asked. However name changes may cause bibliographic tracking issues. Authors are asked to consider this carefully and discuss it with their co-authors prior to requesting a name change in the electronic proceedings.\n\nUse the \"Report an Issue\" link to request a name change.\n\nDo not remove: This comment is monitored to verify that the site is working properly",
+      "source": "oa_html",
+      "url": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/25f7be9694d7b32d5cc670927b8091e1-Abstract-Conference.html",
+      "locations": [
+        {
+          "section": "Abstract landing page"
+        }
+      ],
+      "fulltext_status": "abstract_page_only",
+      "abstract_status": "got_abstract_from_landing",
+      "retrieval_status": "not_applicable_abstract",
+      "note": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/25f7be9694d7b32d5cc670927b8091e1-Abstract-Conference.html：轉出來 2193 字，只有摘要段、沒有參考文獻，看起來是出版社的著陸頁；內容當摘要用，不算全文；本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）；本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）",
+      "fulltext_requests": [
+        {
+          "endpoint": "https://api.openalex.org/works",
+          "sent": true,
+          "status": 200,
+          "bytes": 10774
+        },
+        {
+          "endpoint": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/25f7be9694d7b32d5cc670927b8091e1-Abstract-Conference.html",
+          "sent": true,
+          "status": 200,
+          "bytes": 9827
+        },
+        {
+          "endpoint": "https://proceedings.iclr.cc/paper_files/paper/2024/file/25f7be9694d7b32d5cc670927b8091e1-Paper-Conference.pdf",
+          "sent": true,
+          "status": 200,
+          "bytes": 1244749
+        },
+        {
+          "endpoint": "https://arxiv.org/pdf/2310.11511",
+          "sent": true,
+          "status": 200,
+          "bytes": 1405127
+        }
+      ],
+      "abstract_requests": [],
+      "converter": "builtin_html",
+      "identity_status": "source_unchecked",
+      "source_identity": "bibliography:18f65bc7658ddd47df124b978a4c8b446d93c86e5cacf6a4224df8c47be331c1",
+      "source_version": "",
+      "acquisition": "live_abstract_page",
+      "timing": {
+        "fulltext_fetch_convert_seconds": 2.609000000025844,
+        "fulltext_download_seconds": 2.5940000000118744,
+        "markdown_conversion_seconds": 0.0,
+        "fulltext_wait_seconds": 0.26500000001396984,
+        "fulltext_retry_attempts": 0
+      },
+      "cache_hits": {
+        "fulltext": false,
+        "abstract": null
+      }
+    },
+    "seconds": 14.0,
+    "cache_policy": "new provider; cache=None; no old evidence checkpoint",
+    "model_calls": 0
+  },
+  {
+    "case": {
+      "document_id": "doc_062e85be5f33f338",
+      "pair_id": "pair_0098",
+      "ref_id": "ref_a_013",
+      "claim_id": "claim_0059",
+      "citation_group_id": "claim_0059",
+      "claim_text": "TRUE AUC Citation F1 Steen et al. (2023) 79.5 72.5 Honovich et al. (2022)† 82.7 81.9 AlignScore (Zha et al., 2023) 84.8 74.0 Gekhman et al. (2023) 87.8 77.7",
+      "citation_marker": "Gekhman et al. (2023)",
+      "ref_raw": "Zorik Gekhman, Jonathan Herzig, Roee Aharoni, Chen Elkind, and Idan Szpektor. 2023. TrueTeacher: Learning factual consistency evaluation with large language models. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing, pages 2053–2070, Singapore. Association for Computational Linguistics.",
+      "title": "",
+      "doi": "",
+      "url": "",
+      "authors": [
+        "Gekhman",
+        "Herzig",
+        "Aharoni",
+        "Elkind",
+        "Szpektor"
+      ],
+      "year": "2023",
+      "context": "TRUE AUC Citation F1 Steen et al. (2023) 79.5 72.5 Honovich et al. (2022)† 82.7 81.9 AlignScore (Zha et al., 2023) 84.8 74.0 Gekhman et al. (2023) 87.8 77.7",
+      "source_locations": [
+        {
+          "bbox": [
+            313.215087890625,
+            303.5485534667969,
+            519.5753173828125,
+            358.5721435546875
+          ],
+          "block_id": "block_0237",
+          "line_end": 15,
+          "line_start": 2,
+          "locator": "page:8/block:24",
+          "page": 8
+        }
+      ],
+      "reference_locations": [
+        {
+          "bbox": [
+            306.144287109375,
+            103.34567260742188,
+            524.4189453125,
+            115.35120391845703
+          ],
+          "block_id": "block_0294",
+          "line_end": 1,
+          "line_start": 1,
+          "locator": "page:11/block:18",
+          "page": 11
+        },
+        {
+          "bbox": [
+            316.74481201171875,
+            114.30520629882812,
+            526.0798950195312,
+            181.1074981689453
+          ],
+          "block_id": "block_0296",
+          "line_end": 5,
+          "line_start": 1,
+          "locator": "page:11/block:19",
+          "page": 11
+        }
+      ],
+      "match_status": "matched",
+      "error_message": "",
+      "candidate_ref_ids": []
+    },
+    "before_reference": {
+      "arxiv_id": "",
+      "cache_hit": false,
+      "doi": "10.18653/v1/2023.emnlp-main.127",
+      "first_author": "Zorik Gekhman",
+      "identity_state": "checked",
+      "identity_status": "crossref_match",
+      "note": "Crossref 相關性 169.7",
+      "publication_year": 2023,
+      "requests": [
+        {
+          "elapsed_ms": 500,
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "method": "GET",
+          "sent": true,
+          "source": "stage-two-cli",
+          "status": 200,
+          "utc": "2026-11-29T07:01:34.675+00:00"
+        }
+      ],
+      "source_identity": "doi:10.18653/v1/2023.emnlp-main.127",
+      "timing": {
+        "bibliography_retry_attempts": 0,
+        "bibliography_wait_seconds": 0.0
+      },
+      "title": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+      "title_source": "crossref",
+      "url": "",
+      "version": "5790ec8831e992d7d40a63791496c2ab2a4e5a0bcb6d65f3eb5094e1921f38c0"
+    },
+    "before_evidence": {
+      "abstract_requests": [],
+      "abstract_status": "not_attempted",
+      "acquisition": "live_fulltext",
+      "basis": "全文",
+      "cache_hits": {
+        "abstract": null,
+        "fulltext": false
+      },
+      "converter": "builtin_html",
+      "fulltext_requests": [
+        {
+          "bytes": 3074,
+          "endpoint": "https://api.openalex.org/works/doi:10.18653/v1/2023.emnlp-main.127",
+          "sent": true,
+          "status": 200
+        },
+        {
+          "bytes": 44992,
+          "endpoint": "https://doi.org/10.18653/v1/2023.emnlp-main.127",
+          "sent": true,
+          "status": 200
+        }
+      ],
+      "fulltext_status": "got_full_text",
+      "identity_status": "linked_to_checked_reference",
+      "locations": [
+        {
+          "section": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+          "text": "Association for Computational Linguistics.Cite (Informal):TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models (Gekhman et al., EMNLP 2023)Copy Citation:BibTeXMarkdownMODS XMLEndnoteMore options…PDF:https://aclanthology.org/2023.emnlp-main.127.pdfVideo: https://aclanthology.org/2023.emnlp-main.127.mp4"
+        },
+        {
+          "section": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+          "text": "Experiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher."
+        },
+        {
+          "section": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+          "text": "Experiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher."
+        },
+        {
+          "section": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+          "text": "Experiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher."
+        },
+        {
+          "section": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+          "text": "Experiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher."
+        }
+      ],
+      "note": "用出版社的 HTML 頁面取得全文；略過 7 段非內文片段（References、致謝、表格分隔線等）；引用句 13 個關鍵詞只命中 2 個（15%，門檻 50% 且至少 2 個）；段落僅供人工檢查",
+      "retrieval_status": "weak_match",
+      "source": "oa_html",
+      "source_identity": "doi:10.18653/v1/2023.emnlp-main.127",
+      "source_version": "5790ec8831e992d7d40a63791496c2ab2a4e5a0bcb6d65f3eb5094e1921f38c0",
+      "text": "Association for Computational Linguistics.Cite (Informal):TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models (Gekhman et al., EMNLP 2023)Copy Citation:BibTeXMarkdownMODS XMLEndnoteMore options…PDF:https://aclanthology.org/2023.emnlp-main.127.pdfVideo: https://aclanthology.org/2023.emnlp-main.127.mp4\n\nExperiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher.\n\nExperiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher.\n\nExperiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher.\n\nExperiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher.",
+      "timing": {
+        "fulltext_download_seconds": 2.7030000000086147,
+        "fulltext_fetch_convert_seconds": 2.7189999999973224,
+        "fulltext_retry_attempts": 0,
+        "fulltext_wait_seconds": 0.0,
+        "markdown_conversion_seconds": 0.015999999988707714,
+        "passage_retrieval_seconds": 0.09300000000803266
+      },
+      "url": "https://aclanthology.org/2023.emnlp-main.127/"
+    },
+    "reference": {
+      "title": "TrueTeacher: Learning Factual Consistency Evaluation with Large Language Models",
+      "doi": "10.18653/v1/2023.emnlp-main.127",
+      "url": "",
+      "identity_status": "crossref_match",
+      "note": "Crossref 相關性 169.7",
+      "arxiv_id": "",
+      "first_author": "Zorik Gekhman",
+      "publication_year": 2023,
+      "requests": [
+        {
+          "utc": "2026-11-30T04:49:50.818+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "sent": true,
+          "reason": "ReadTimeout",
+          "elapsed_ms": 15000
+        },
+        {
+          "utc": "2026-11-30T04:50:06.828+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "sent": true,
+          "reason": "ReadTimeout",
+          "elapsed_ms": 15406
+        },
+        {
+          "utc": "2026-11-30T04:50:24.234+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.crossref.org/works",
+          "key_attached": false,
+          "sent": true,
+          "status": 200,
+          "elapsed_ms": 2594
+        }
+      ],
+      "version": "5790ec8831e992d7d40a63791496c2ab2a4e5a0bcb6d65f3eb5094e1921f38c0",
+      "title_source": "crossref",
+      "cache_hit": false,
+      "timing": {
+        "bibliography_wait_seconds": 3.0,
+        "bibliography_retry_attempts": 2
+      }
+    },
+    "evidence": {
+      "basis": "摘要",
+      "text": "## Abstract\n\nFactual consistency evaluation is often conducted using Natural Language Inference (NLI) models, yet these models exhibit limited success in evaluating summaries. Previous work improved such models with synthetic training data. However, the data is typically based on perturbed human-written summaries, which often differ in their characteristics from real model-generated summaries and have limited coverage of possible factual errors. Alternatively, large language models (LLMs) have recently shown promising results in directly evaluating generative tasks, but are too computationally expensive for practical use. Motivated by these limitations, we introduce TrueTeacher, a method for generating synthetic data by annotating diverse model-generated summaries using a LLM. Unlike prior work, TrueTeacher does not rely on human-written summaries, and is multilingual by nature. Experiments on the TRUE benchmark show that a student model trained using our data, substantially outperforms both the state-of-the-art model with similar capacity, and the LLM teacher. In a systematic study, we compare TrueTeacher to existing synthetic data generation methods and demonstrate its superiority and robustness to domain-shift. We also show that our method generalizes to multilingual scenarios. Lastly, we release our large scale synthetic dataset (1.4M examples), generated using TrueTeacher, and a checkpoint trained on this data.",
+      "source": "oa_html",
+      "url": "https://aclanthology.org/2023.emnlp-main.127/",
+      "locations": [
+        {
+          "section": "Abstract landing page"
+        }
+      ],
+      "fulltext_status": "abstract_page_only",
+      "abstract_status": "got_abstract_from_landing",
+      "retrieval_status": "not_applicable_abstract",
+      "note": "官方書目頁明確摘要欄位；書目匯出、選單及重複摘要不算全文；本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）；本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）",
+      "fulltext_requests": [
+        {
+          "endpoint": "https://api.openalex.org/works/doi:10.18653/v1/2023.emnlp-main.127",
+          "sent": true,
+          "status": 200,
+          "bytes": 3074
+        },
+        {
+          "endpoint": "https://doi.org/10.18653/v1/2023.emnlp-main.127",
+          "sent": true,
+          "status": 200,
+          "bytes": 44992
+        },
+        {
+          "endpoint": "https://aclanthology.org/2023.emnlp-main.127.pdf",
+          "sent": true,
+          "status": 200,
+          "bytes": 564209
+        },
+        {
+          "endpoint": "https://arxiv.org/pdf/2305.11171",
+          "sent": true,
+          "status": 200,
+          "bytes": 704567
+        }
+      ],
+      "abstract_requests": [],
+      "converter": "builtin_html",
+      "identity_status": "linked_to_checked_reference",
+      "source_identity": "doi:10.18653/v1/2023.emnlp-main.127",
+      "source_version": "5790ec8831e992d7d40a63791496c2ab2a4e5a0bcb6d65f3eb5094e1921f38c0",
+      "acquisition": "live_abstract_page",
+      "timing": {
+        "fulltext_fetch_convert_seconds": 4.4689999999827705,
+        "fulltext_download_seconds": 4.436999999976251,
+        "markdown_conversion_seconds": 0.01600000000325963,
+        "fulltext_wait_seconds": 0.0,
+        "fulltext_retry_attempts": 0
+      },
+      "cache_hits": {
+        "fulltext": false,
+        "abstract": null
+      }
+    },
+    "seconds": 40.46899999998277,
+    "cache_policy": "new provider; cache=None; no old evidence checkpoint",
+    "model_calls": 0
+  },
+  {
+    "case": {
+      "document_id": "doc_e43d182b1c16b077",
+      "pair_id": "pair_0002",
+      "ref_id": "ref_n_5",
+      "claim_id": "claim_0002",
+      "citation_group_id": "claim_0002",
+      "claim_text": "PLoS ONE 19(5): e0301921. https://doi.org/10.1371/journal. pone.0301921",
+      "citation_marker": "(5)",
+      "ref_raw": "5. Barboza EP, Cirach M, Khomenko S, Iungman T, Mueller N, Barrera-Gomez J, et al. Green space and mortality in European cities: a health impact assessment study. Lancet Planet Health. 2021; 5(10): e718–e30. https://doi.org/10.1016/S2542-5196(21)00229-1 PMID: 34627476.",
+      "title": "",
+      "doi": "10.1016/S2542-5196(21)00229-1",
+      "url": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+      "authors": [],
+      "year": "",
+      "context": "Citation: Chan T-C, Lee P-H, Lee Y-T, Tang J-H (2024) Exploring the spatial association between the distribution of temperature and urban morphology with green view index. PLoS ONE 19(5): e0301921. https://doi.org/10.1371/journal. pone.0301921",
+      "source_locations": [
+        {
+          "bbox": [
+            36.000545501708984,
+            374.5760498046875,
+            182.03793334960938,
+            437.6248779296875
+          ],
+          "block_id": "block_0009",
+          "line_end": 6,
+          "line_start": 4,
+          "locator": "page:1/block:12",
+          "page": 1
+        }
+      ],
+      "reference_locations": [
+        {
+          "bbox": [
+            204.88800048828125,
+            555.596435546875,
+            570.9674682617188,
+            582.5880737304688
+          ],
+          "block_id": "block_0240",
+          "line_end": 4,
+          "line_start": 1,
+          "locator": "page:16/block:18",
+          "page": 16
+        }
+      ],
+      "match_status": "matched",
+      "error_message": "",
+      "candidate_ref_ids": []
+    },
+    "before_reference": {
+      "arxiv_id": "",
+      "cache_hit": false,
+      "doi": "10.1016/s2542-5196(21)00229-1",
+      "first_author": "Barboza EP",
+      "identity_state": "checked",
+      "identity_status": "crossref_doi",
+      "note": "已核對 Crossref 紀錄的 DOI 與正式篇名",
+      "publication_year": 2021,
+      "requests": [
+        {
+          "elapsed_ms": 203,
+          "endpoint": "https://api.crossref.org/works/10.1016/s2542-5196%2821%2900229-1",
+          "key_attached": false,
+          "method": "GET",
+          "sent": true,
+          "source": "stage-two-cli",
+          "status": 200,
+          "utc": "2026-11-29T07:01:51.874+00:00"
+        }
+      ],
+      "source_identity": "doi:10.1016/s2542-5196(21)00229-1",
+      "timing": {
+        "bibliography_retry_attempts": 0,
+        "bibliography_wait_seconds": 0.0
+      },
+      "title": "Green space and mortality in European cities: a health impact assessment study",
+      "title_source": "crossref",
+      "url": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+      "version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb"
+    },
+    "before_evidence": {
+      "abstract_requests": [],
+      "abstract_status": "not_attempted",
+      "acquisition": "live_fulltext",
+      "basis": "全文",
+      "cache_hits": {
+        "abstract": null,
+        "fulltext": false
+      },
+      "converter": "builtin_html",
+      "fulltext_requests": [
+        {
+          "bytes": 5637,
+          "endpoint": "https://api.openalex.org/works/doi:10.1016/s2542-5196%2821%2900229-1",
+          "sent": true,
+          "status": 200
+        },
+        {
+          "bytes": 2631,
+          "endpoint": "https://doi.org/10.1016/s2542-5196(21)00229-1",
+          "sent": true,
+          "status": 200
+        },
+        {
+          "bytes": 522316,
+          "endpoint": "https://hdl.handle.net/10230/53385",
+          "sent": true,
+          "status": 200
+        }
+      ],
+      "fulltext_status": "got_full_text",
+      "identity_status": "linked_to_checked_reference",
+      "locations": [
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "http://dx.doi.org/10.1016/S2542-5196(21)00229-1"
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "2021 Oct;5(10):e718-e730."
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "DOI: 10.1016/S2542-5196(21)00229-1"
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "Empreu aquest identificador per citar o enllaçar aquest ítem: http://hdl.handle.net/10230/53385"
+        }
+      ],
+      "note": "https://doi.org/10.1016/s2542-5196(21)00229-1：轉出來只有 11 字，短到不像全文（門檻 1000）；用出版社的 HTML 頁面取得全文；略過 11 段非內文片段（References、致謝、表格分隔線等）；引用句 11 個關鍵詞只命中 4 個（36%，門檻 50% 且至少 2 個）；段落僅供人工檢查",
+      "retrieval_status": "weak_match",
+      "source": "oa_html",
+      "source_identity": "doi:10.1016/s2542-5196(21)00229-1",
+      "source_version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb",
+      "text": "http://dx.doi.org/10.1016/S2542-5196(21)00229-1\n\n2021 Oct;5(10):e718-e730.\n\nDOI: 10.1016/S2542-5196(21)00229-1\n\nEmpreu aquest identificador per citar o enllaçar aquest ítem: http://hdl.handle.net/10230/53385",
+      "timing": {
+        "fulltext_download_seconds": 7.407000000006519,
+        "fulltext_fetch_convert_seconds": 7.469000000011874,
+        "fulltext_retry_attempts": 0,
+        "fulltext_wait_seconds": 0.0,
+        "markdown_conversion_seconds": 0.062000000005355105,
+        "passage_retrieval_seconds": 0.030999999988125637
+      },
+      "url": "https://repositori.upf.edu/items/75715a01-47ee-4dc5-af21-b247c8554b8b"
+    },
+    "reference": {
+      "title": "Green space and mortality in European cities: a health impact assessment study",
+      "doi": "10.1016/s2542-5196(21)00229-1",
+      "url": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+      "identity_status": "crossref_doi",
+      "note": "已核對 Crossref 紀錄的 DOI 與正式篇名",
+      "arxiv_id": "",
+      "first_author": "Barboza EP",
+      "publication_year": 2021,
+      "requests": [
+        {
+          "utc": "2026-11-30T04:50:31.308+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.crossref.org/works/10.1016/s2542-5196%2821%2900229-1",
+          "key_attached": false,
+          "sent": true,
+          "status": 200,
+          "elapsed_ms": 234
+        }
+      ],
+      "version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb",
+      "title_source": "crossref",
+      "cache_hit": false,
+      "timing": {
+        "bibliography_wait_seconds": 0.0,
+        "bibliography_retry_attempts": 0
+      }
+    },
+    "evidence": {
+      "basis": "摘要",
+      "text": "BACKGROUND\nNatural outdoor environments including green spaces play an important role in preserving population health and wellbeing in cities, but the number of deaths that could be prevented by increasing green space in European cities is not known. We aimed to estimate the number of natural-cause deaths among adult residents that could be prevented in cities in 31 European countries, if the WHO recommendation for universal access to green space was achieved.\n\n\nMETHODS\nIn this health impact assessment study we focused on adult residents (aged ≥20 years; n=169 134 322) in 978 cities and 49 greater cities, in 31 European countries. We used two green space proxies: normalised difference vegetation index (NDVI), and percentage of green area (%GA). The exposure was estimated at a fine grid-cell level (250 m × 250 m) and the preventable mortality burden for 2015 was estimated at the local city-level.\n\n\nFINDINGS\nFor 2015 we found that meeting the WHO recommendation of access to green space could prevent 42 968 (95% CI 32 296-64 177) deaths annually using the NDVI proxy (ie, 20% [95% CI 15-30] of deaths per 100 000 inhabitants-year), which represents 2·3% (95% CI 1·7-3·4) of the total natural-cause mortality and 245 (95% CI 184-366) years of life lost per 100 000 inhabitants-year. For the %GA proxy 17 947 (95%CI 0-35 747) deaths could be prevented annually. For %GA the number of attributable deaths were half of that of the NDVI and results were non-significant due to the exposure response function considered. The distribution of NDVI and %GA varied between cities and was not equally distributed within cities. Among European capitals, Athens, Brussels, Budapest, Copenhagen, and Riga showed some of the highest mortality burdens due to the lack of green space. The main source of uncertainty for our results was the choice of the age-structures of the population for the NDVI analysis, and exposure-response function for the %GA analysis.\n\n\nINTERPRETATION\nA large number of premature deaths in European cities could be prevented by increasing exposure to green space, while contributing to sustainable, liveable and healthy cities.\n\n\nFUNDING\nGoGreenRoutes, Internal ISGlobal fund, and the United States Department of Agriculture Forest Service.",
+      "source": "semantic_scholar",
+      "url": "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1016/s2542-5196(21)00229-1",
+      "locations": [
+        {
+          "section": "Abstract"
+        }
+      ],
+      "fulltext_status": "too_short",
+      "abstract_status": "got_abstract",
+      "retrieval_status": "not_attempted",
+      "note": "https://doi.org/10.1016/s2542-5196(21)00229-1：轉出來只有 11 字，短到不像全文（門檻 1000）；出版社頁面下載失敗（連線失敗：ReadTimeout）；出版社頁面下載失敗（連線失敗：ReadTimeout）；PDF 下載失敗（HTTP 403）；PDF 下載失敗（連線失敗：ReadTimeout）；https://doi.org/10.1016/S2542-5196(21)00229-1：轉出來只有 11 字，短到不像全文（門檻 1000）；已核對 Crossref 紀錄的 DOI 與正式篇名；Semantic Scholar 用DOI找到；Semantic Scholar 索引摘要無明顯截斷標記，完整性未經官方摘要核對",
+      "fulltext_requests": [
+        {
+          "endpoint": "https://api.openalex.org/works/doi:10.1016/s2542-5196%2821%2900229-1",
+          "sent": true,
+          "status": 200,
+          "bytes": 5639
+        },
+        {
+          "endpoint": "https://doi.org/10.1016/s2542-5196(21)00229-1",
+          "sent": true,
+          "status": 200,
+          "bytes": 2631
+        },
+        {
+          "endpoint": "https://hdl.handle.net/10230/53385",
+          "sent": true,
+          "status": 200,
+          "reason": "ConnectionError"
+        },
+        {
+          "endpoint": "https://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ReadTimeout"
+        },
+        {
+          "endpoint": "http://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ReadTimeout"
+        },
+        {
+          "endpoint": "http://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ReadTimeout"
+        },
+        {
+          "endpoint": "https://www.thelancet.com/article/S2542519621002291/pdf",
+          "sent": true,
+          "status": 403
+        },
+        {
+          "endpoint": "https://repositori.upf.edu/bitstreams/e191888f-16b9-4eed-b390-5f499b9019d9/download",
+          "sent": true,
+          "reason": "ConnectTimeout"
+        },
+        {
+          "endpoint": "https://repositori.upf.edu/bitstreams/e191888f-16b9-4eed-b390-5f499b9019d9/download",
+          "sent": true,
+          "reason": "ReadTimeout"
+        },
+        {
+          "endpoint": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+          "sent": true,
+          "reason": "ConnectionError"
+        },
+        {
+          "endpoint": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+          "sent": true,
+          "status": 200,
+          "bytes": 2631
+        }
+      ],
+      "abstract_requests": [
+        {
+          "utc": "2026-11-30T04:55:37.219+00:00",
+          "source": "evening-five-real-false-fulltext-recheck",
+          "method": "GET",
+          "endpoint": "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1016/s2542-5196(21)00229-1",
+          "key_attached": true,
+          "sent": true,
+          "status": 200,
+          "elapsed_ms": 1110,
+          "key_matches_configured": true
+        }
+      ],
+      "converter": "",
+      "identity_status": "linked_to_checked_reference",
+      "source_identity": "doi:10.1016/s2542-5196(21)00229-1",
+      "source_version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb",
+      "acquisition": "live_abstract",
+      "timing": {
+        "fulltext_fetch_convert_seconds": 305.65600000001723,
+        "fulltext_download_seconds": 305.6240000000107,
+        "markdown_conversion_seconds": 0.0,
+        "fulltext_wait_seconds": 0.75,
+        "fulltext_retry_attempts": 4,
+        "abstract_fallback_seconds": 1.1099999999860302,
+        "abstract_wait_seconds": 0.0,
+        "abstract_retry_attempts": 0
+      },
+      "cache_hits": {
+        "fulltext": false,
+        "abstract": false
+      }
+    },
+    "seconds": 307.0,
+    "cache_policy": "new provider; cache=None; no old evidence checkpoint",
+    "model_calls": 0
+  },
+  {
+    "case": {
+      "document_id": "doc_e43d182b1c16b077",
+      "pair_id": "pair_0010",
+      "ref_id": "ref_n_5",
+      "claim_id": "claim_0007",
+      "citation_group_id": "claim_0007",
+      "claim_text": "Satellite image-derived metrics [5] such as the Normalized Difference Vegetation Index (NDVI) and Enhanced Vegetation Index (EVI), which quantify greenness at the grid level, and geographic information systems, used to calculate the spatial accessibility of",
+      "citation_marker": "[5]",
+      "ref_raw": "5. Barboza EP, Cirach M, Khomenko S, Iungman T, Mueller N, Barrera-Gomez J, et al. Green space and mortality in European cities: a health impact assessment study. Lancet Planet Health. 2021; 5(10): e718–e30. https://doi.org/10.1016/S2542-5196(21)00229-1 PMID: 34627476.",
+      "title": "",
+      "doi": "10.1016/S2542-5196(21)00229-1",
+      "url": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+      "authors": [],
+      "year": "",
+      "context": "Population agglomeration in metropolitan cities is a worldwide trend and drives socioeconomic development [1]. Asian cities like Hong Kong [2] and Taipei [3] have a compact layout, high urban population densities, and overcrowded buildings. Green spaces or green planting measures act as regulators, helping to mitigate the urban heat island effect [3, 4]. Furthermore, a lack of green spaces affects people’s well-being and mental health and can even increase the risk of mortality [5, 6]. Satellite image-derived metrics [5] such as the Normalized Difference Vegetation Index (NDVI) and Enhanced Vegetation Index (EVI), which quantify greenness at the grid level, and geographic information systems, used to calculate the spatial accessibility of",
+      "source_locations": [
+        {
+          "bbox": [
+            200.01199340820312,
+            610.010009765625,
+            574.1829223632812,
+            711.0009765625
+          ],
+          "block_id": "block_0019",
+          "line_end": 7,
+          "line_start": 5,
+          "locator": "page:1/block:7",
+          "page": 1
+        }
+      ],
+      "reference_locations": [
+        {
+          "bbox": [
+            204.88800048828125,
+            555.596435546875,
+            570.9674682617188,
+            582.5880737304688
+          ],
+          "block_id": "block_0240",
+          "line_end": 4,
+          "line_start": 1,
+          "locator": "page:16/block:18",
+          "page": 16
+        }
+      ],
+      "match_status": "matched",
+      "error_message": "",
+      "candidate_ref_ids": []
+    },
+    "before_reference": {
+      "arxiv_id": "",
+      "cache_hit": true,
+      "doi": "10.1016/s2542-5196(21)00229-1",
+      "first_author": "Barboza EP",
+      "identity_state": "checked",
+      "identity_status": "crossref_doi",
+      "note": "已核對 Crossref 紀錄的 DOI 與正式篇名",
+      "publication_year": 2021,
+      "requests": [],
+      "source_identity": "doi:10.1016/s2542-5196(21)00229-1",
+      "timing": {},
+      "title": "Green space and mortality in European cities: a health impact assessment study",
+      "title_source": "crossref",
+      "url": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+      "version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb"
+    },
+    "before_evidence": {
+      "abstract_requests": [],
+      "abstract_status": "not_attempted",
+      "acquisition": "live_fulltext",
+      "basis": "全文",
+      "cache_hits": {
+        "abstract": null,
+        "fulltext": true
+      },
+      "converter": "builtin_html",
+      "fulltext_requests": [],
+      "fulltext_status": "got_full_text",
+      "identity_status": "linked_to_checked_reference",
+      "locations": [
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "We used two green space proxies: normalised difference vegetation index (NDVI), and percentage of green area (%GA)."
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "The exposure was estimated at a fine grid-cell level (250 m × 250 m) and the preventable mortality burden for 2015 was estimated at the local city-level."
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "The distribution of NDVI and %GA varied between cities and was not equally distributed within cities."
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "For %GA the number of attributable deaths were half of that of the NDVI and results were non-significant due to the exposure response function considered."
+        },
+        {
+          "section": "Green space and mortality in European cities: a health impact assessment study",
+          "text": "The main source of uncertainty for our results was the choice of the age-structures of the population for the NDVI analysis, and exposure-response function for the %GA analysis."
+        }
+      ],
+      "note": "https://doi.org/10.1016/s2542-5196(21)00229-1：轉出來只有 11 字，短到不像全文（門檻 1000）；用出版社的 HTML 頁面取得全文；略過 11 段非內文片段（References、致謝、表格分隔線等）；引用句 21 個關鍵詞只命中 6 個（29%，門檻 50% 且至少 2 個）；段落僅供人工檢查",
+      "retrieval_status": "weak_match",
+      "source": "oa_html",
+      "source_identity": "doi:10.1016/s2542-5196(21)00229-1",
+      "source_version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb",
+      "text": "We used two green space proxies: normalised difference vegetation index (NDVI), and percentage of green area (%GA).\n\nThe exposure was estimated at a fine grid-cell level (250 m × 250 m) and the preventable mortality burden for 2015 was estimated at the local city-level.\n\nThe distribution of NDVI and %GA varied between cities and was not equally distributed within cities.\n\nFor %GA the number of attributable deaths were half of that of the NDVI and results were non-significant due to the exposure response function considered.\n\nThe main source of uncertainty for our results was the choice of the age-structures of the population for the NDVI analysis, and exposure-response function for the %GA analysis.",
+      "timing": {
+        "fulltext_download_seconds": 0.0,
+        "fulltext_fetch_convert_seconds": 0.0,
+        "fulltext_retry_attempts": 0,
+        "fulltext_wait_seconds": 0.0,
+        "markdown_conversion_seconds": 0.0,
+        "passage_retrieval_seconds": 0.014999999999417923
+      },
+      "url": "https://repositori.upf.edu/items/75715a01-47ee-4dc5-af21-b247c8554b8b"
+    },
+    "reference": {
+      "title": "Green space and mortality in European cities: a health impact assessment study",
+      "doi": "10.1016/s2542-5196(21)00229-1",
+      "url": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+      "identity_status": "crossref_doi",
+      "note": "已核對 Crossref 紀錄的 DOI 與正式篇名",
+      "arxiv_id": "",
+      "first_author": "Barboza EP",
+      "publication_year": 2021,
+      "requests": [],
+      "version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb",
+      "title_source": "crossref",
+      "cache_hit": true,
+      "timing": {}
+    },
+    "evidence": {
+      "basis": "摘要",
+      "text": "BACKGROUND\nNatural outdoor environments including green spaces play an important role in preserving population health and wellbeing in cities, but the number of deaths that could be prevented by increasing green space in European cities is not known. We aimed to estimate the number of natural-cause deaths among adult residents that could be prevented in cities in 31 European countries, if the WHO recommendation for universal access to green space was achieved.\n\n\nMETHODS\nIn this health impact assessment study we focused on adult residents (aged ≥20 years; n=169 134 322) in 978 cities and 49 greater cities, in 31 European countries. We used two green space proxies: normalised difference vegetation index (NDVI), and percentage of green area (%GA). The exposure was estimated at a fine grid-cell level (250 m × 250 m) and the preventable mortality burden for 2015 was estimated at the local city-level.\n\n\nFINDINGS\nFor 2015 we found that meeting the WHO recommendation of access to green space could prevent 42 968 (95% CI 32 296-64 177) deaths annually using the NDVI proxy (ie, 20% [95% CI 15-30] of deaths per 100 000 inhabitants-year), which represents 2·3% (95% CI 1·7-3·4) of the total natural-cause mortality and 245 (95% CI 184-366) years of life lost per 100 000 inhabitants-year. For the %GA proxy 17 947 (95%CI 0-35 747) deaths could be prevented annually. For %GA the number of attributable deaths were half of that of the NDVI and results were non-significant due to the exposure response function considered. The distribution of NDVI and %GA varied between cities and was not equally distributed within cities. Among European capitals, Athens, Brussels, Budapest, Copenhagen, and Riga showed some of the highest mortality burdens due to the lack of green space. The main source of uncertainty for our results was the choice of the age-structures of the population for the NDVI analysis, and exposure-response function for the %GA analysis.\n\n\nINTERPRETATION\nA large number of premature deaths in European cities could be prevented by increasing exposure to green space, while contributing to sustainable, liveable and healthy cities.\n\n\nFUNDING\nGoGreenRoutes, Internal ISGlobal fund, and the United States Department of Agriculture Forest Service.",
+      "source": "semantic_scholar",
+      "url": "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1016/s2542-5196(21)00229-1",
+      "locations": [
+        {
+          "section": "Abstract"
+        }
+      ],
+      "fulltext_status": "too_short",
+      "abstract_status": "got_abstract",
+      "retrieval_status": "not_attempted",
+      "note": "https://doi.org/10.1016/s2542-5196(21)00229-1：轉出來只有 11 字，短到不像全文（門檻 1000）；出版社頁面下載失敗（連線失敗：ConnectTimeout）；出版社頁面下載失敗（連線失敗：ConnectTimeout）；PDF 下載失敗（HTTP 403）；PDF 下載失敗（讀取中斷：ConnectionError）；https://doi.org/10.1016/S2542-5196(21)00229-1：轉出來只有 11 字，短到不像全文（門檻 1000）；已核對 Crossref 紀錄的 DOI 與正式篇名；Semantic Scholar 用DOI找到；Semantic Scholar 索引摘要無明顯截斷標記，完整性未經官方摘要核對；沿用本次查詢結果",
+      "fulltext_requests": [
+        {
+          "endpoint": "https://api.openalex.org/works/doi:10.1016/s2542-5196%2821%2900229-1",
+          "sent": true,
+          "status": 200,
+          "bytes": 5639
+        },
+        {
+          "endpoint": "https://doi.org/10.1016/s2542-5196(21)00229-1",
+          "sent": true,
+          "status": 200,
+          "bytes": 2631
+        },
+        {
+          "endpoint": "https://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ReadTimeout"
+        },
+        {
+          "endpoint": "https://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ConnectTimeout"
+        },
+        {
+          "endpoint": "http://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ReadTimeout"
+        },
+        {
+          "endpoint": "http://hdl.handle.net/10230/53385",
+          "sent": true,
+          "reason": "ConnectTimeout"
+        },
+        {
+          "endpoint": "https://www.thelancet.com/article/S2542519621002291/pdf",
+          "sent": true,
+          "status": 403
+        },
+        {
+          "endpoint": "https://repositori.upf.edu/bitstreams/e191888f-16b9-4eed-b390-5f499b9019d9/download",
+          "sent": true,
+          "reason": "ConnectTimeout"
+        },
+        {
+          "endpoint": "https://repositori.upf.edu/bitstreams/e191888f-16b9-4eed-b390-5f499b9019d9/download",
+          "sent": true,
+          "status": 200,
+          "reason": "ConnectionError"
+        },
+        {
+          "endpoint": "https://doi.org/10.1016/S2542-5196(21)00229-1",
+          "sent": true,
+          "status": 200,
+          "bytes": 2631
+        }
+      ],
+      "abstract_requests": [],
+      "converter": "",
+      "identity_status": "linked_to_checked_reference",
+      "source_identity": "doi:10.1016/s2542-5196(21)00229-1",
+      "source_version": "e5775d3d3771d29d96991053c6bbb63068dba6524ee16dc7cc2af99185eadcfb",
+      "acquisition": "live_abstract",
+      "timing": {
+        "fulltext_fetch_convert_seconds": 230.90599999998813,
+        "fulltext_download_seconds": 230.90599999998813,
+        "markdown_conversion_seconds": 0.0,
+        "fulltext_wait_seconds": 0.0,
+        "fulltext_retry_attempts": 3,
+        "abstract_fallback_seconds": 0.0,
+        "abstract_wait_seconds": 0.0,
+        "abstract_retry_attempts": 0
+      },
+      "cache_hits": {
+        "fulltext": false,
+        "abstract": true
+      }
+    },
+    "seconds": 230.9210000000021,
+    "cache_policy": "new provider; cache=None; no old evidence checkpoint",
+    "model_calls": 0
+  }
+]

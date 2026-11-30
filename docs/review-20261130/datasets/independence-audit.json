@@ -1,0 +1,33 @@
+{
+  "citation-integrity": {
+    "duplicate_source_claim_groups": 2,
+    "duplicate_rows_beyond_first": 2,
+    "examples": [
+      [
+        "CI:citations/019_PMC7581548/PMC8288147_1.json",
+        "CI:citations/019_PMC7581548/PMC8926328_1.json"
+      ],
+      [
+        "CI:citations/019_PMC7581548/PMC8288147_2.json",
+        "CI:citations/019_PMC7581548/PMC8926328_2.json"
+      ]
+    ],
+    "train/dev": {
+      "shared_citing_papers": 1,
+      "shared_exact_claim_texts": 0
+    },
+    "train/test": {
+      "shared_citing_papers": 3,
+      "shared_exact_claim_texts": 1
+    },
+    "dev/test": {
+      "shared_citing_papers": 1,
+      "shared_exact_claim_texts": 0
+    }
+  },
+  "reference-errors": {
+    "duplicate_source_claim_groups": 0,
+    "duplicate_rows_beyond_first": 0,
+    "examples": []
+  }
+}

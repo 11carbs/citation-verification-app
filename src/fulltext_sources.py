@@ -45,6 +45,7 @@ from xml.etree import ElementTree
 
 import requests
 
+from src.abstract_sources import AbstractHTML, abstract_problem
 from src.reference_lookup import TITLE_MATCH, normalize_title, title_similarity
 from src.reference_metadata import ReferenceMetadata, reference_cache_key, url_identifies_work
 
@@ -70,7 +71,7 @@ MAX_TRACE_RECORDS = 500
 DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
 # 存進快取的是「結論」，不只是下載的位元組。判斷規則改了就要讓舊檔失效，
 # 否則同一筆 ref 會因為有沒有快取而得到不同的來源狀態。
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 4
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
 MIN_FULL_TEXT_CHARS = 1000
@@ -430,13 +431,14 @@ class _TextHTML(HTMLParser):
     """沒有 trafilatura 時的後備：丟掉腳本與版面元素，保留標題與段落。"""
 
     _DROP = {"script", "style", "nav", "header", "footer", "aside", "form", "noscript"}
-    _BLOCK = {"p", "div", "section", "article", "li", "br", "tr", "blockquote"}
+    _BLOCK = {"p", "div", "section", "article", "li", "br", "tr", "td", "th", "blockquote"}
     _HEADING = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._depth = 0
         self._heading = 0
+        self._list_item = False
         self._parts: list[str] = []
         self._buffer: list[str] = []
 
@@ -448,12 +450,16 @@ class _TextHTML(HTMLParser):
             self._heading = self._HEADING[tag]
         elif tag in self._BLOCK:
             self._flush()
+            if tag == "li":
+                self._list_item = True
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self._DROP:
             self._depth = max(0, self._depth - 1)
         elif tag in self._HEADING or tag in self._BLOCK:
             self._flush()
+            if tag == "li":
+                self._list_item = False
 
     def handle_data(self, data: str) -> None:
         if self._depth == 0 and data.strip():
@@ -465,7 +471,8 @@ class _TextHTML(HTMLParser):
         if not text:
             self._heading = 0
             return
-        self._parts.append(f"{'#' * self._heading} {text}" if self._heading else text)
+        prefix = f"{'#' * self._heading} " if self._heading else "- " if self._list_item else ""
+        self._parts.append(prefix + text)
         self._heading = 0
 
     @property
@@ -594,7 +601,8 @@ class _Run:
         self.notes.append(text)
 
     def keep(self, result: FullTextResult) -> None:
-        if self.fallback is None:
+        if self.fallback is None or (result.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+                                    and self.fallback.status is not FullTextStatus.ABSTRACT_PAGE_ONLY):
             self.fallback = result
 
     @property
@@ -966,6 +974,37 @@ class FullTextFetcher:
         started = time.monotonic()
         markdown, converter = html_to_markdown(download.text)
         self.conversion_seconds += time.monotonic() - started
+        # Publisher record pages can exceed the length threshold because the
+        # same abstract is repeated in BibTeX/MODS/correction forms. Use the
+        # existing explicit publisher abstract parser, never that repeated UI.
+        record = AbstractHTML(download.text)
+        abstract = record.publisher_abstract
+        repository_record = any(re.fullmatch(r"/items/[0-9a-f-]{36}/?", urlsplit(locator).path, re.I)
+                                for locator in (url, download.resolved_url) if locator)
+        if repository_record and not abstract:
+            metadata = {key.casefold(): value for key, value in record.metadata.items()}
+            abstract = metadata.get("dc.description.abstract", "") or metadata.get("dcterms.abstract", "")
+        if abstract and not abstract_problem(abstract):
+            result = FullTextResult(
+                FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract, source, url, converter,
+                "官方書目頁明確摘要欄位；書目匯出、選單及重複摘要不算全文",
+                resolved_url=download.resolved_url,
+            )
+            run.note(result.note)
+            run.keep(result)
+            return result
+        if repository_record:
+            # An item UUID identifies a repository catalogue record, not the
+            # attached full-text bitstream. Without an explicit abstract field,
+            # continue to PDF/abstract lookup rather than assert full text.
+            result = FullTextResult(
+                FullTextStatus.TOO_SHORT, source=source, url=url, converter=converter,
+                note="典藏書目紀錄頁；未辨識明確摘要欄位，不能當作全文",
+                resolved_url=download.resolved_url,
+            )
+            run.note(result.note)
+            run.keep(result)
+            return result
         if not markdown.strip():
             run.note(f"{url} 解析不出內文")
             result = FullTextResult(status=FullTextStatus.CONVERT_FAILED, source=source,
@@ -1208,6 +1247,27 @@ def _converted(markdown: str, source: str, url: str, converter: str, note: str,
     if not body:
         return FullTextResult(status=FullTextStatus.CONVERT_FAILED, source=source, url=url,
                               converter=converter, note=note)
+    # References and figure captions can make a subscription preview arbitrarily
+    # long. This explicit publisher notice is stronger than length or References.
+    # Vague subscription links in an OA paper's footer are not enough to reject it.
+    preview = re.search(
+            r"(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?this is a preview of subscription content\b",
+            body, re.I)
+    if min_chars > 0 and converter in _LANDING_PAGE_CONVERTERS and preview:
+        abstract_heading = _ABSTRACT_HEADING_RE.search(body[:preview.start()])
+        if abstract_heading:
+            abstract = body[abstract_heading.end():preview.start()].strip()
+            abstract = re.split(r"\n[ \t]*#{1,6}[ \t]+", abstract, maxsplit=1)[0].strip()
+            if abstract and not abstract_problem(abstract):
+                return FullTextResult(
+                    FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract,
+                    source, url, converter,
+                    "；".join(p for p in (note, "訂閱預覽著陸頁只保留明確摘要，後面的參考文獻不算全文") if p),
+                )
+        return FullTextResult(
+            status=FullTextStatus.TOO_SHORT, markdown=body, source=source, url=url, converter=converter,
+            note="；".join(p for p in (note, "出版社明確標示為訂閱預覽；即使含長篇參考文獻也不是全文") if p),
+        )
     if len(body) < min_chars:
         # 擋爬蟲頁、同意書頁、JS 版面殼都會轉出幾十到幾百字。放行的話來源欄會寫
         # 「拿到全文」，實際上判斷端拿到的是垃圾，看起來卻像有憑有據。

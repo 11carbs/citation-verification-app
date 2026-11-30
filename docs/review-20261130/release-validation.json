@@ -1,0 +1,13 @@
+{
+  "type": "offline_release_guard_validation_not_paid_model_retest",
+  "live_run_code": "ff388a853ab60ad3de4555187fb8d411f30762a0e2e36bb11fdd22bf7eece12d",
+  "release_code": "e2bd11dfb57346ab25c0f13cddd806cfd322239aa6773922fb83a590dd830b3b",
+  "release_cache_schema": 4,
+  "actual_desktop_download_chars": 87923,
+  "actual_desktop_download_still_fulltext": true,
+  "regression_passed": 822,
+  "skipped": 3,
+  "regression_seconds": 43.53,
+  "live_api_not_rerun": true,
+  "change_after_live_run": "Explicit long subscription-preview guard; retain explicit abstract, never assert full text; old cache schema invalidated"
+}

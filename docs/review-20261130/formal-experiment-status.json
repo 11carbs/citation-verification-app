@@ -1,0 +1,37 @@
+{
+  "status": "blocked_label_alignment",
+  "paid_dataset_model_requests": 0,
+  "methods": [
+    "jev-v1",
+    "jev-v2",
+    "jev-v3",
+    "llm-direct"
+  ],
+  "matrix": null,
+  "accuracy": null,
+  "precision": null,
+  "recall": null,
+  "macro_f1": null,
+  "reason": "Published quotation-integrity classes are not equivalent to existing evidence classes; no arbitrary relabelling or gold evidence selection allowed.",
+  "datasets": {
+    "Citation-Integrity": {
+      "native_rows": 3063,
+      "train": 2141,
+      "dev": 316,
+      "test": 606
+    },
+    "ReferenceErrorDetection": {
+      "native_rows": 250,
+      "official_split": null
+    }
+  },
+  "not_a_blocker_by_itself": "RED could later use all250 as a frozen external test; absence of official split alone does not prohibit it.",
+  "unresolved_mapping": [
+    "ETIQUETTE/INDIRECT concern citation style or provenance, not just evidence support",
+    "NOT_SUBSTANTIATE does not specify partial versus insufficient",
+    "RED minor-error partial label is not equivalent to partially_supported",
+    "RED unsubstantiated combines contradiction, unrelatedness and missing content",
+    "RED fully substantiated covers the relevant part; current Q2 requires all material parts of the original claim"
+  ],
+  "next_decision": "Confirm an explicit task alignment or independent blind reannotation under existing criteria, preserve all native labels and official splits."
+}
