@@ -1,7 +1,8 @@
 from types import SimpleNamespace
 
 from src.results_dashboard import (
-    count_evidence, count_judgments, count_sources, evidence_statuses, source_statuses,
+    classify_results, count_categories, count_evidence, count_judgments, count_sources,
+    evidence_statuses, source_statuses, unverifiable_reasons,
 )
 
 
@@ -140,3 +141,80 @@ def test_an_unknown_status_is_surfaced_rather_than_silently_passed_as_outstandin
              "decision_basis": None, "label": None}]
     counts = count_judgments(rows, "jev-v1", 1)
     assert (counts.unknown, counts.not_run) == (1, 0)
+
+
+def _judged(pair_id, label, variant="jev-v1", basis="全文", **extra):
+    row = {"case": {"pair_id": pair_id, "ref_id": f"r_{pair_id}"}, "variant": variant,
+           "status": "completed", "decision_basis": basis, "label": label,
+           "evidence": {"basis": basis, "identity_status": "linked_to_checked_reference"}}
+    row.update(extra)
+    return row
+
+
+def test_the_five_cards_partition_the_total_and_the_percentages_add_up():
+    rows = [_judged("p1", "supported"), _judged("p2", "supported"), _judged("p3", "uncertain"),
+            _judged("p4", "unsupported"),
+            {"case": {"pair_id": "p5"}, "variant": "jev-v1", "status": "title_only",
+             "decision_basis": "篇名", "label": None}]
+
+    counts = count_categories(classify_results(rows, "jev-v1"), 5)
+
+    assert (counts.supported, counts.minor, counts.major, counts.unverifiable) == (2, 1, 1, 1)
+    assert counts.supported + counts.minor + counts.major + counts.unverifiable == counts.total
+    cards = counts.as_cards()
+    assert [name for name, _, _ in cards] == ["總計", "確定支持", "輕微錯誤", "嚴重錯誤", "無法查核"]
+    assert [value for _, value, _ in cards] == [5, 2, 1, 1, 1]
+    assert [share for _, _, share in cards[1:]] == [40.0, 20.0, 20.0, 20.0]
+    assert sum(share for _, _, share in cards[1:]) == 100.0
+
+
+def test_pairs_that_were_never_sent_for_comparison_are_not_counted_against_the_total():
+    """配對不唯一的引用也會被送進查核流程並留下一筆 review_required。
+
+    不濾掉的話它們會被算進類別卻不在分母裡，百分比會衝破 100%。
+    """
+    rows = [_judged("p1", "supported"),
+            {"case": {"pair_id": "r1"}, "variant": "jev-v1", "status": "review_required",
+             "decision_basis": None, "label": None},
+            {"case": {"pair_id": "r2"}, "variant": "jev-v1", "status": "review_required",
+             "decision_basis": None, "label": None}]
+
+    counts = count_categories(classify_results(rows, "jev-v1", pair_ids={"p1"}), 1)
+
+    assert (counts.total, counts.supported, counts.unverifiable) == (1, 1, 0)
+    assert all(share <= 100.0 for _, _, share in counts.as_cards())
+
+
+def test_evidence_whose_identity_was_never_confirmed_is_not_reported_as_a_serious_error():
+    """身分沒核對過的證據可能根本是別篇論文的文本。
+
+    拿它說「嚴重錯誤」＝把『配到錯的論文』當成『內容真的不支持』。
+    判準同 stage_two_evaluation 的 evidence_identity_unverified。
+    """
+    rows = [_judged("p1", "unsupported",
+                    evidence={"basis": "全文", "identity_status": "source_unchecked"})]
+
+    strict = classify_results(rows, "jev-v1", simulated=False)
+    assert strict["p1"].category == "無法查核"
+    assert strict["p1"].reason == "證據身分未核對，不確定是不是被引的那一篇"
+
+    # 離線模擬沒有真的查身分，沿用評估層的做法不套這條
+    assert classify_results(rows, "jev-v1", simulated=True)["p1"].category == "嚴重錯誤"
+
+
+def test_every_unverifiable_pair_is_accounted_for_by_a_named_reason():
+    rows = [{"case": {"pair_id": "p1"}, "variant": "jev-v1", "status": "title_only",
+             "decision_basis": "篇名", "label": None},
+            {"case": {"pair_id": "p2"}, "variant": "jev-v1", "status": "missing_title",
+             "decision_basis": None, "label": None},
+            {"case": {"pair_id": "p3"}, "variant": "jev-v1", "status": "api_error",
+             "decision_basis": None, "label": None}]
+    outcomes = classify_results(rows, "jev-v1")
+
+    counts = count_categories(outcomes, 5)
+    reasons = unverifiable_reasons(outcomes, 5)
+
+    assert counts.unverifiable == 5  # 3 筆有結果 + 2 筆沒跑到
+    assert sum(count for _, count in reasons) == counts.unverifiable
+    assert dict(reasons) == {"取不到全文與摘要": 1, "書目認不出篇名": 1,
+                             "判斷模型呼叫失敗": 1, "尚未執行": 2}

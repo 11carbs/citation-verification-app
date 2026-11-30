@@ -285,18 +285,27 @@ def count_evidence(statuses: dict[str, str]) -> EvidenceCounts:
                           tally.get(NOT_RETRIEVED, 0) + tally.get(AMBIGUOUS_ONLY, 0))
 
 
-def classify_results(results: list[dict], variant: str) -> dict[str, PairOutcome]:
+REASON_IDENTITY_UNVERIFIED = "證據身分未核對，不確定是不是被引的那一篇"
+
+
+def classify_results(results: list[dict], variant: str, *, pair_ids=None,
+                     simulated: bool = False) -> dict[str, PairOutcome]:
     """每個引用配對在這一種判斷方法下的結果，一個配對只會有一筆。
 
-    只有「拿到全文或摘要、而且模型給了分類」才算判斷完成。其餘一律是
-    「無法查核」，但各自帶著自己的原因，不可以只報一個總數。
+    只有「拿到全文或摘要、證據身分核對過、而且模型給了分類」才算判斷完成。
+    其餘一律是「無法查核」，但各自帶著自己的原因，不可以只報一個總數。
+
+    ``pair_ids`` 給定時只算這些配對。查核流程會把配對不唯一的引用也一起送進去
+    （各留一筆 review_required），不濾掉的話它們會被算進分母以外的類別，百分比
+    會超過 100%。
     """
     outcomes: dict[str, PairOutcome] = {}
+    wanted = None if pair_ids is None else set(pair_ids)
     for row in results:
         if row.get("variant") != variant:
             continue
         pair_id = (row.get("case") or {}).get("pair_id")
-        if not pair_id:
+        if not pair_id or (wanted is not None and pair_id not in wanted):
             continue
         status = row.get("status") or ""
         basis = row.get("decision_basis") or ""
@@ -305,6 +314,16 @@ def classify_results(results: list[dict], variant: str) -> dict[str, PairOutcome
         score = model.get("score")
         scheme = model.get("classification_scheme") or ""
         if status == "completed" and basis in _EVIDENCE and label in _LABELS:
+            # 真實查核還要再問一次：這份證據的身分核對過了嗎。沒核對過就等於
+            # 「可能是別篇論文的文本」，拿它說「嚴重錯誤」等於把『配到錯的論文』
+            # 當成『內容真的不支持』。判準同 stage_two_evaluation 的
+            # evidence_identity_unverified。
+            evidence = row.get("evidence") or {}
+            if (not simulated and evidence
+                    and evidence.get("identity_status") != "linked_to_checked_reference"):
+                outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, "", None, scheme, basis,
+                                                REASON_IDENTITY_UNVERIFIED, status)
+                continue
             outcomes[pair_id] = PairOutcome(pair_id, _LABEL_TO_CATEGORY[label], label,
                                             score if isinstance(score, (int, float)) else None,
                                             scheme, basis, "", status)
@@ -339,12 +358,13 @@ def unverifiable_reasons(outcomes: dict[str, PairOutcome], total_pairs: int = 0)
     return sorted(tally.items(), key=lambda item: (-item[1], item[0]))
 
 
-def count_judgments(results: list[dict], variant: str, total_pairs: int) -> JudgmentCounts:
+def count_judgments(results: list[dict], variant: str, total_pairs: int,
+                    *, simulated: bool = False) -> JudgmentCounts:
     """舊版面用的細分計數。保留給 pages/1_Document_conversion.py。
 
     每一種已知的失敗各有自己的數字；只有真的沒見過的 status 才進 ``unknown``。
     """
-    outcomes = classify_results(results, variant)
+    outcomes = classify_results(results, variant, simulated=simulated)
     decisions = {pair_id: outcome.label for pair_id, outcome in outcomes.items() if outcome.judged}
     tally: dict[str, int] = {}
     for outcome in outcomes.values():
@@ -354,7 +374,8 @@ def count_judgments(results: list[dict], variant: str, total_pairs: int) -> Judg
     no_text = (tally.get(REASON_NO_SOURCE_TEXT, 0) + tally.get(_STATUS_REASONS["retrieval_error"], 0))
     title_only = (tally.get(REASON_TITLE_ONLY_DECISION, 0)
                   + tally.get(_STATUS_REASONS["q1_stopped"], 0))
-    conflict = tally.get(_STATUS_REASONS["identity_conflict"], 0)
+    conflict = (tally.get(_STATUS_REASONS["identity_conflict"], 0)
+                + tally.get(REASON_IDENTITY_UNVERIFIED, 0))
     failed = (tally.get(_STATUS_REASONS["api_error"], 0)
               + tally.get(_STATUS_REASONS["missing_title"], 0)
               + tally.get(_STATUS_REASONS["snapshot_unverified"], 0)

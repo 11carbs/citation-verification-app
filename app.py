@@ -89,6 +89,7 @@ def initialize_state() -> None:
     st.session_state.setdefault("paper_extraction", None)
     st.session_state.setdefault("paper_bundle", None)
     st.session_state.setdefault("paper_name", "")
+    st.session_state.setdefault("paper_file_id", "")
     st.session_state.setdefault("paper_error", "")
     st.session_state.setdefault("paper_review", None)
 
@@ -108,6 +109,7 @@ def clear_form() -> None:
     st.session_state.paper_extraction = None
     st.session_state.paper_bundle = None
     st.session_state.paper_name = ""
+    st.session_state.paper_file_id = ""
     st.session_state.paper_error = ""
     st.session_state.paper_review = None
     st.session_state.show_results = False
@@ -270,6 +272,10 @@ def extract_uploaded_paper(item) -> None:
     """
 
     st.session_state.paper_name = item.name
+    st.session_state.paper_file_id = getattr(item, "file_id", "") or item.name
+    # 失敗也要清掉上一篇的查核結果。只清擷取結果的話，下面的結果區會用舊的
+    # paper_review 配上 None 的 bundle，先印出「新檔名 · 舊筆數」再整頁爆掉。
+    st.session_state.paper_review = None
     try:
         converted = convert_document(item.getvalue(), item.name)
         outcome = extract_whole_paper(converted)
@@ -282,7 +288,6 @@ def extract_uploaded_paper(item) -> None:
     st.session_state.paper_extraction = outcome
     st.session_state.paper_bundle = bundle
     st.session_state.paper_error = ""
-    st.session_state.paper_review = None
 
 
 def run_pasted_review() -> None:
@@ -322,8 +327,8 @@ def paper_review_folder():
     return Path("output") / "whole-paper-web" / token
 
 
-def run_paper_review(bundle, simulated: bool):
-    """跑整篇論文的查核。兩條判斷路徑都跑（現行架構第 5 點）。"""
+def run_paper_review(bundle, simulated: bool, request_cap=None):
+    """跑整篇論文的查核。兩條判斷路徑都跑。"""
 
     config = {} if simulated else {
         name: read_api_key(name) for name in ("OPENROUTER_API_KEY", "OPENALEX_API_KEY", "S2_API_KEY")
@@ -332,7 +337,7 @@ def run_paper_review(bundle, simulated: bool):
     bar = st.progress(0.0, text="正在準備比對")
     outcome, _ = run_web_review(
         payload, ("jev-v1", "llm-direct"), max(1, len(bundle.ready_pairs)),
-        paper_review_folder(), config, simulated=simulated,
+        paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
         progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
     )
     bar.empty()
@@ -427,13 +432,17 @@ with st.container(border=True):
         type=PAPER_UPLOAD_TYPES,
         accept_multiple_files=False,
         key=f"paper_file_{st.session_state.paper_round}",
+        max_upload_size=PAPER_UPLOAD_MB,
         help=f"一次上傳一篇。限 PDF、DOCX，單檔 {PAPER_UPLOAD_MB} MB 以下。"
              "上傳後系統自動擷取引用句與參考文獻。",
     )
-    if paper is not None and paper.name != st.session_state.paper_name:
+    # 比 file_id 不比檔名。兩篇不同的論文都叫 paper.pdf 是很常見的事，比檔名會讓
+    # 畫面繼續顯示上一篇的擷取結果與判斷結果，而上傳框顯示的是新的那一篇。
+    if paper is not None and (getattr(paper, "file_id", "") or paper.name) != st.session_state.paper_file_id:
         extract_uploaded_paper(paper)
     elif paper is None and st.session_state.paper_name:
         st.session_state.paper_name = ""
+        st.session_state.paper_file_id = ""
         st.session_state.paper_extraction = None
         st.session_state.paper_bundle = None
         st.session_state.paper_error = ""
@@ -478,6 +487,8 @@ with st.container(border=True):
         st.session_state.manual_bound_refs = plan.keep
         for problem in plan.problems:
             st.error(problem)
+        st.info("⚠️ 這一區目前只對下方「舊版輸入」的貼上流程生效，**不會**套用到上傳的論文。"
+                "上傳論文要補全文，請改用側邊欄的整篇論文頁。")
         if plan.uploads and st.session_state.use_evidence_layer:
             # 把檔案會被當成「哪一篇文獻」寫出來。只印編號的話，換了一篇論文卻沒按
             # 「清除」時，畫面看起來一切正常，實際上拿的是上一篇的全文。
@@ -512,6 +523,11 @@ with st.container(border=True):
         reference_count = len(paper_outcome.references)
         if reference_count and ready_count:
             st.success(f"擷取完成：共擷取出 **{reference_count} 筆參考文獻**、**{ready_count} 筆引用配對**")
+        elif reference_count:
+            # 書目有抓到、只是正文的引用標記配不到它們。把使用者導去「確認檔案」
+            # 會讓他一直換檔，真正的問題在配對。
+            st.warning(f"擷取到 {reference_count} 筆參考文獻，但沒有任何引用標記配得到它們，"
+                       "所以沒有可以比對的配對。請看下面的擷取清單確認編號或作者年份是否解析正確。")
         else:
             st.warning("未擷取到參考文獻，請確認檔案。")
         left_metric, right_metric = st.columns(2)
@@ -537,8 +553,22 @@ with st.container(border=True):
     # 只要選了檔案就一律走上傳流程。少了這個判斷，檔案讀不出來時按鈕會掉回舊版
     # 貼上流程，拿 demo 用的 MOCK 文字跑出一份看起來正常、其實跟上傳的論文無關的結果。
     paper_selected = bool(st.session_state.paper_name)
+    request_cap = None
+    if paper_selected and ready_count and not st.session_state.use_mock_pipeline:
+        suggested = ready_count * 3 * 3
+        # key 一定要給：沒有 key 時 value 一變就是新 widget，使用者填的上限會被
+        # 系統建議值靜默蓋掉，而這是真實模式唯一的費用煞車。
+        entered = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
+                                      min_value=0, value=suggested, step=10,
+                                      key="paper_request_cap"))
+        request_cap = entered or None
+        st.caption(f"會把 {ready_count} 筆已配對引用一次跑完，兩種判斷方法都跑。"
+                   "達到上限會停下並保存進度，可以再按一次續跑。填 0 等於沒有費用上限。")
+
     start_label = f"開始比對（{ready_count} 筆）" if paper_selected else "開始比對"
-    can_start = ready_count > 0 if paper_selected else bool(st.session_state.claim_text.strip())
+    # 舊流程不擋按鈕：擋了的話 validate_required_inputs 的「請先貼上欲比對的段落」
+    # 永遠不會出現，使用者只看到一顆按不下去的按鈕，不知道少了什麼。
+    can_start = ready_count > 0 if paper_selected else True
     left, right = st.columns([1, 1])
     with left:
         st.button("清除", on_click=clear_form, width="stretch")
@@ -548,7 +578,7 @@ with st.container(border=True):
                 # 上傳論文走整篇流程；兩條判斷路徑跑同一批配對、同一份證據。
                 try:
                     st.session_state.paper_review = run_paper_review(
-                        paper_bundle, st.session_state.use_mock_pipeline,
+                        paper_bundle, st.session_state.use_mock_pipeline, request_cap,
                     )
                 except (ValueError, OSError) as error:
                     st.session_state.paper_review = None
@@ -568,16 +598,32 @@ if _review is not None:
             st.subheader("摘要")
             st.caption(f"{st.session_state.paper_name} · {len(_outcome.references)} 筆參考文獻"
                        f" · {_total} 筆引用配對")
-        if (_review.get("manifest") or {}).get("simulated"):
+        _simulated = bool((_review.get("manifest") or {}).get("simulated"))
+        if _simulated:
             st.warning("開發測試模式：以下分類來自模擬回應，不是真實判斷結果。")
+        # 半途停下（限流、額度用完、中斷）也會照常匯出結果。不講的話，一組看起來
+        # 完整的百分比其實只跑了一部分。
+        _paused = (_review.get("summary") or {}).get("paused_reason")
+        if _paused:
+            st.warning(f"這一批沒有跑完：{_paused} 已保存進度，可以再按一次「開始比對」續跑。")
         _methods = list(dict.fromkeys(row.get("variant") for row in _review["results"]
                                       if row.get("variant")))
         _method = st.radio("判斷方法", _methods, horizontal=True, key="paper_method",
-                           help="方法 A（jev-*）與方法 B（llm-direct）吃同一份證據，分開顯示才看得出差異。") \
+                           help="方法 A（jev-*）比對取回來的全文或摘要；"
+                                "方法 B（llm-direct）目前只拿到引用句與篇名。") \
             if len(_methods) > 1 else (_methods[0] if _methods else "")
-        _outcomes = classify_results(_review["results"], _method)
+        if _method == "llm-direct":
+            st.warning("方法 B 目前只拿到引用句與被引文獻的篇名，沒有來源文本，"
+                       "所以每一筆都會是「無法查核」。這**不代表方法 B 沒查到問題**，"
+                       "而是它還沒接上取證層，兩種方法現在還不能直接比較。")
+        # 只算真的送去比對的配對。查核流程會把配對不唯一的引用也一起送進去，
+        # 不濾掉的話它們會被算進分母以外的類別，百分比會超過 100%。
+        _ready_ids = {pair.pair_id for pair in _bundle.ready_pairs}
+        _outcomes = classify_results(_review["results"], _method,
+                                     pair_ids=_ready_ids, simulated=_simulated)
         _counts = count_categories(_outcomes, _total)
         _rows = build_result_rows(_review["results"], _method, _outcomes)
+        _review_pairs = len(_bundle.review_pairs)
         with download:
             st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary",
                                file_name=f"{st.session_state.paper_name or 'paper'}-citation-results.csv",
@@ -589,6 +635,10 @@ if _review is not None:
             st.markdown(f"**{name}：** {definition}")
         st.caption("四個類別的名稱與定義是暫定稿，判準與分數門檻尚未定案【組內定】。"
                    "目前「輕微錯誤」對應模型的 uncertain、「嚴重錯誤」對應 unsupported。")
+        if _review_pairs:
+            st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
+                       "也不計入上面五格（五格的分母是送去比對的 "
+                       f"{_total} 筆）。")
         _reasons = unverifiable_reasons(_outcomes, _total)
         if _reasons:
             st.markdown("**無法查核的原因分布**（取不到來源、書目認不出、執行失敗是不同的事，分開記）")

@@ -171,3 +171,90 @@ def test_the_old_pasted_flow_still_runs_when_no_paper_is_uploaded(tmp_path, monk
 
     assert not app.exception
     assert app.session_state["show_results"] is True
+
+
+def test_a_second_paper_with_the_same_filename_replaces_the_first(tmp_path, monkeypatch):
+    """manuscript.pdf／paper.pdf 這種檔名很常撞。
+
+    只比檔名的話，畫面會繼續顯示上一篇的擷取結果與判斷結果，而上傳框顯示的
+    是新的那一篇，沒有任何警示。
+    """
+    app = uploaded(tmp_path, monkeypatch, claims=1)
+    start_button(app).click().run()
+    assert app.session_state["paper_review"] is not None
+
+    paper_uploader(app).set_value(
+        ("paper.pdf", paper_bytes("pdf", claims=3), "application/octet-stream")
+    ).run()
+
+    assert not app.exception
+    assert start_button(app).label == "開始比對（3 筆）"
+    labels = {metric.label: metric.value for metric in app.metric}
+    assert labels["參考文獻"] == "3 筆"
+    assert app.session_state["paper_review"] is None
+
+
+def test_a_broken_second_upload_does_not_crash_the_page_or_keep_the_old_result(tmp_path, monkeypatch):
+    """舊的 paper_review 留著、bundle 變 None，結果區會整頁 AttributeError。"""
+    app = uploaded(tmp_path, monkeypatch)
+    start_button(app).click().run()
+    assert app.session_state["paper_review"] is not None
+
+    paper_uploader(app).set_value(("broken.pdf", b"not really a pdf", "application/pdf")).run()
+
+    assert not app.exception
+    assert app.session_state["paper_review"] is None
+    assert any("讀不出來" in text for text in texts(app, "error"))
+
+
+def test_references_found_but_nothing_paired_says_so_instead_of_blaming_the_file(tmp_path, monkeypatch):
+    app = opened(tmp_path, monkeypatch)
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 72), "This sentence cites [7] and [9].")
+        page.insert_text((72, 120), "References")
+        page.insert_text((72, 144), '[1] A. Writer, "Only entry," 2024.')
+        mismatched = pdf.tobytes()
+
+    paper_uploader(app).set_value(("mismatch.pdf", mismatched, "application/pdf")).run()
+
+    assert not app.exception
+    warnings = texts(app, "warning")
+    assert any("沒有任何引用標記配得到" in text for text in warnings)
+    assert not any("未擷取到參考文獻" in text for text in warnings)
+
+
+def test_method_b_is_labelled_as_not_having_source_text_yet(tmp_path, monkeypatch):
+    """方法 B 只拿到引用句與篇名，必然 100% 無法查核。
+
+    並列成 radio 的兩個選項，很容易被讀成「方法 B 沒查到問題」。
+    """
+    app = uploaded(tmp_path, monkeypatch)
+    start_button(app).click().run()
+
+    next(radio for radio in app.radio if radio.label == "判斷方法").set_value("llm-direct").run()
+
+    assert not app.exception
+    assert any("沒有來源文本" in text for text in texts(app, "warning"))
+
+
+def test_the_manual_upload_box_says_it_does_not_apply_to_the_uploaded_paper(tmp_path, monkeypatch):
+    app = opened(tmp_path, monkeypatch)
+
+    assert any("不會" in text and "上傳的論文" in text for text in texts(app, "info"))
+
+
+def test_a_run_that_stopped_half_way_says_so_instead_of_looking_complete(tmp_path, monkeypatch):
+    """限流、額度用完、中斷都會照常匯出結果。
+
+    不講的話，一組看起來完整的百分比其實只跑了一部分。
+    """
+    app = uploaded(tmp_path, monkeypatch, claims=2)
+    start_button(app).click().run()
+    assert not app.exception
+
+    app.session_state["paper_review"]["summary"]["paused_reason"] = "連續遇到限流，已暫停"
+    app.run()
+
+    assert not app.exception
+    assert any("沒有跑完" in text and "連續遇到限流" in text for text in texts(app, "warning"))
