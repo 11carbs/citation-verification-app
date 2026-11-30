@@ -372,3 +372,41 @@ def test_the_pairs_that_were_not_run_are_reported_as_not_yet_run(tmp_path, monke
     assert any("尚未執行 2 筆不計入四格" in text for text in texts(app, "info"))
     reasons = [frame.value for frame in app.dataframe if "原因" in str(frame.value)]
     assert not any("尚未執行" in str(frame) for frame in reasons)
+
+
+def multi_citation_pdf():
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((60, 72), "Methods include extending the window (Press et al., 2022),")
+        page.insert_text((60, 92), "utilizing recurrent memory (Dai et al., 2019).")
+        page.insert_text((60, 140), "References")
+        page.insert_text((60, 164), "Press, O. (2022). Train short test long. ACL.")
+        page.insert_text((60, 188), "Dai, Z. (2019). Transformer-xl. ACL.")
+        return pdf.tobytes()
+
+
+def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monkeypatch):
+    """整句送的話，只講到半句的那幾篇必然被判成不支持。"""
+    app = opened(tmp_path, monkeypatch)
+    paper_uploader(app).set_value(("multi.pdf", multi_citation_pdf(), "application/pdf")).run()
+    assert not app.exception
+    start_button(app).click().run()
+    assert not app.exception
+
+    originals = app.session_state["paper_original_claims"]
+    assert originals, "一句引兩篇卻沒有切出子句"
+    sent = {row["case"]["claim_text"] for row in app.session_state["paper_review"]["results"]}
+    assert len(sent) > 1, f"兩筆配對送出了同一段文字：{sent}"
+    assert all(len(text) < len(next(iter(originals.values()))) for text in sent)
+
+
+def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch):
+    """切點可能切錯，原句一定要並陳，人工才查得出來。"""
+    app = opened(tmp_path, monkeypatch)
+    paper_uploader(app).set_value(("multi.pdf", multi_citation_pdf(), "application/pdf")).run()
+    start_button(app).click().run()
+
+    assert not app.exception
+    page = "\n".join(texts(app, "markdown"))
+    assert "原句：" in page
+    assert any("一句引多篇" in text for text in texts(app, "caption"))

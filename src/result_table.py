@@ -17,7 +17,7 @@ from html import escape
 from src.results_dashboard import PairOutcome, UNVERIFIABLE
 
 
-COLUMNS = ("判斷結果", "分數", "依據", "原因", "引用句", "引用標記",
+COLUMNS = ("判斷結果", "分數", "依據", "原因", "引用句", "原句", "引用標記",
            "被引文獻", "被引文獻篇名", "連結", "來源證據", "pair_id", "ref_id", "status")
 
 
@@ -47,8 +47,13 @@ def _reference_link(case: dict, reference: dict) -> str:
 
 
 def build_result_rows(results: list[dict], variant: str,
-                      outcomes: dict[str, PairOutcome]) -> list[dict]:
-    """逐筆表的列，順序照結果列的原順序（＝原配對順序）。"""
+                      outcomes: dict[str, PairOutcome],
+                      originals: dict[str, str] | None = None) -> list[dict]:
+    """逐筆表的列，順序照結果列的原順序（＝原配對順序）。
+
+    ``originals`` 是一句多篇被切成子句之前的原句（``{pair_id: 原句}``）。
+    一定要一起顯示，否則人工無法核對切點對不對。
+    """
     rows: list[dict] = []
     seen: set[str] = set()
     for row in results:
@@ -69,6 +74,7 @@ def build_result_rows(results: list[dict], variant: str,
             "依據": outcome.basis if outcome.category != UNVERIFIABLE else "",
             "原因": outcome.reason,
             "引用句": case.get("claim_text", ""),
+            "原句": (originals or {}).get(pair_id, ""),
             "引用標記": case.get("citation_marker", ""),
             "被引文獻": case.get("ref_raw", ""),
             "被引文獻篇名": reference.get("title") or case.get("title") or "",
