@@ -11,7 +11,8 @@
 
 - JATS XML：本模組自己解析（只用標準函式庫，沒有額外相依）
 - HTML：有裝 trafilatura 就用，沒有就用內建的簡化解析
-- PDF：有裝 docling 就用，沒有就回報「缺少轉檔工具」
+- PDF：用 PyMuPDF（`requirements.txt` 就有，線上也會有）；有裝 docling 時
+  當退路處理沒有文字層的掃描檔，兩邊都交不出東西才回報「缺少轉檔工具」
 
 **狀態一定要分開，不可以混成一種失敗。** 這是本專案反覆出過的錯：
 
@@ -70,7 +71,10 @@ MAX_TRACE_RECORDS = 500
 DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
 # 存進快取的是「結論」，不只是下載的位元組。判斷規則改了就要讓舊檔失效，
 # 否則同一筆 ref 會因為有沒有快取而得到不同的來源狀態。
-CACHE_SCHEMA_VERSION = 2
+# 5 而不是 3：第三人的整合分支已經推到 4，取最大值才能保證不論誰先合併，
+# 舊的 docling 轉檔結果都會失效。換轉檔器等於換判斷規則，不推版本號的話
+# 快取會讓新轉檔器無聲失效——同一筆 ref 會因為有沒有快取而得到不同的內容。
+CACHE_SCHEMA_VERSION = 5
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
 MIN_FULL_TEXT_CHARS = 1000
@@ -129,6 +133,11 @@ _RECORD_LABEL_RE = re.compile(
 _MIN_RECORD_LABELS = 4
 # 用篇名查 OpenAlex 時，回來的篇名要像到這個程度才算同一篇。與 reference_lookup 同一個門檻，
 # 兩條路（摘要、全文）的證據標準必須一致，否則 Jev 和一般 LLM 拿到的東西會不一樣。
+# 每頁重複的頁尾，整行就是它才刪。條件跟 reference_metadata 那條同源：
+# 期刊名 + 直槓 + 網址、月 日, 年、頁碼 x / y，三個訊號都要在。
+_RUNNING_FOOTER_LINE_RE = re.compile(
+    r"[A-Z][\w .&'-]{1,40}\s*\|\s*https?://\S+\s+"
+    r"[A-Z][a-z]{2,9}\.?\s+\d{1,2},\s*\d{4}\s+\d{1,4}\s*/\s*\d{1,4}")
 _PMCID = re.compile(r"\bPMC\d+\b", re.IGNORECASE)
 
 
@@ -170,7 +179,7 @@ class FullTextResult:
     markdown: str = ""
     source: str = ""        # arxiv_html / arxiv_pdf / europe_pmc_xml / oa_pdf / oa_html / manual_upload
     url: str = ""
-    converter: str = ""     # jats / trafilatura / builtin_html / docling / passthrough
+    converter: str = ""     # jats / trafilatura / builtin_html / pymupdf / docling / passthrough
     note: str = ""
     attempts: tuple[dict, ...] = ()
     cache_hit: bool = False
@@ -472,11 +481,70 @@ def html_to_markdown(html: str) -> tuple[str, str]:
 
 
 def pdf_to_markdown(data: bytes, *, name: str = "source.pdf") -> tuple[str, str, str]:
-    """用 docling 把 PDF 轉成 Markdown，回傳 (markdown, 轉檔器, 錯誤)。
+    """把 PDF 轉成 Markdown，回傳 (markdown, 轉檔器, 錯誤)。
 
-    沒裝 docling 回 ("", "", "")；docling 自己炸掉（壞檔、加密 PDF、其實是登入頁）
-    回 ("", "docling", 錯誤型別)，不可以讓例外逃到呼叫端。
+    **PyMuPDF 優先，docling 只當退路。** 理由是部署環境而不是品質：
+    ``docling`` 在 ``requirements-fulltext.txt``（選用相依），Streamlit 部署只裝
+    ``requirements.txt``，所以**線上根本沒有 docling**，PDF 這條路等於不存在。
+    ``PyMuPDF`` 本來就在 ``requirements.txt`` 裡，換過去這條路才在線上真的能跑。
+
+    2026-11-30 用十篇真實 PDF 實測兩者：PyMuPDF 快 31 倍（10 秒 vs 305 秒），
+    字數 6 篇較多、4 篇較少（0.77～0.86 倍），參考文獻段十篇都抓得到。
+    唯一明顯較差的是頁尾殘留（PLOS 每篇 11～21 處，docling 是 0），所以下面要清。
+
+    docling 留著當退路，因為沒有文字層的掃描 PDF 只有它處理得了；線上沒裝它時
+    這一步自然跳過，不影響。
     """
+
+    markdown, error = _pymupdf_markdown(data, name)
+    if markdown:
+        return markdown, "pymupdf", ""
+    fallback, converter, fallback_error = _docling_markdown(data, name)
+    if fallback:
+        return fallback, converter, ""
+    # 兩邊都沒結果時，兩個原因都要留著。只報一個的話，看輸出的人會以為只試過一條路，
+    # 而「PyMuPDF 說檔案壞掉」跟「docling 沒裝」是完全不同的處理方向。
+    reasons = [part for part in (error, f"docling：{fallback_error}" if fallback_error else "")
+               if part]
+    return "", converter or "pymupdf", "；".join(reasons)
+
+
+def _pymupdf_markdown(data: bytes, name: str) -> tuple[str, str]:
+    """用轉檔層（PyMuPDF）轉 PDF。回傳 (markdown, 錯誤)。
+
+    用的是 ``document_conversion.convert_document``，也就是輸入論文那條路同一個函式
+    （它的 docstring 本來就寫 "for both the input paper and cited source documents"）。
+    共用同一個轉檔器，被引文獻和被查論文的文字處理方式才會一致。
+    """
+
+    from src.document_conversion import ConversionError, convert_document
+
+    try:
+        document = convert_document(data, name if name.lower().endswith(".pdf") else "source.pdf")
+    except ConversionError as error:
+        return "", error.args[0] if error.args else "ConversionError"
+    except Exception as error:  # 轉檔層的例外型別沒有公開保證，不可以逃到呼叫端
+        return "", type(error).__name__
+    return _strip_running_footers(document.markdown or ""), ""
+
+
+def _strip_running_footers(markdown: str) -> str:
+    """拿掉每頁重複的頁尾。
+
+    PyMuPDF 保留版面上的所有文字，所以 PLOS 那種「期刊名 | DOI | 日期 | 頁碼」的頁尾
+    會在全文裡出現一、二十次（docling 會自己丟掉）。它不是論文內容，留著只會讓
+    證據檢索多出重複雜訊，也正是「無關內容被送去判斷」那類問題。
+
+    只刪整行就是頁尾的行，不在句子中間動手，所以漏刪的風險遠大於誤刪。
+    """
+
+    kept = [line for line in markdown.splitlines()
+            if not _RUNNING_FOOTER_LINE_RE.fullmatch(line.strip())]
+    return "\n".join(kept).strip()
+
+
+def _docling_markdown(data: bytes, name: str) -> tuple[str, str, str]:
+    """退路：docling。沒裝回 ("", "", "")，自己炸掉回 ("", "docling", 錯誤型別)。"""
 
     try:
         from docling.document_converter import DocumentConverter  # type: ignore[import-not-found]

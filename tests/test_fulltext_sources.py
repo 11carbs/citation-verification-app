@@ -719,7 +719,11 @@ def test_docling_crash_does_not_escape_to_the_caller(monkeypatch):
 
 
 def test_pdf_to_markdown_wraps_converter_exceptions(monkeypatch):
-    """docling 真的丟例外時，pdf_to_markdown 要自己攔下來。"""
+    """docling 真的丟例外時，pdf_to_markdown 要自己攔下來。
+
+    2026-11-30 起 PyMuPDF 先跑、docling 只是退路，所以兩個都失敗時兩個原因都要留著：
+    「檔案壞掉」和「docling 沒裝」是完全不同的處理方向，只報一個會把人帶錯方向。
+    """
 
     import sys
     import types
@@ -741,7 +745,8 @@ def test_pdf_to_markdown_wraps_converter_exceptions(monkeypatch):
 
     assert markdown == ""
     assert converter == "docling"
-    assert error == "RuntimeError"
+    assert "RuntimeError" in error          # docling 的例外有被攔下來、有被講出來
+    assert error != "RuntimeError"          # PyMuPDF 先失敗的原因也要在
 
 
 def test_stream_interrupted_mid_download_does_not_raise():
@@ -1788,3 +1793,145 @@ def test_a_truncated_url_is_skipped_even_when_the_reference_has_a_title() -> Non
     assert "https://doi.org/10" not in downloader.calls
     assert result.status is not FullTextStatus.GOT_FULL_TEXT
     assert "指不到特定一篇" in result.note
+# --- PDF 改用 PyMuPDF、docling 只當退路（2026-11-30） ---
+
+def test_pdf_goes_through_pymupdf_not_docling(monkeypatch):
+    """線上沒有 docling，所以 PDF 一定要走 requirements.txt 裡就有的 PyMuPDF。
+
+    docling 還在，但只有在 PyMuPDF 交不出東西時才該被叫到。
+    """
+
+    import sys, types
+    from src import fulltext_sources
+
+    called: list[str] = []
+
+    class _Doc:
+        markdown = "## Introduction\n\n" + "Real paper text about citation checking. " * 40
+
+    monkeypatch.setattr("src.document_conversion.convert_document",
+                        lambda data, name: _Doc())
+    module = types.ModuleType("docling")
+    submodule = types.ModuleType("docling.document_converter")
+
+    class _Boom:
+        def convert(self, path):
+            called.append(path)
+            raise AssertionError("docling 不應該被叫到")
+
+    submodule.DocumentConverter = _Boom
+    monkeypatch.setitem(sys.modules, "docling", module)
+    monkeypatch.setitem(sys.modules, "docling.document_converter", submodule)
+
+    markdown, converter, error = fulltext_sources.pdf_to_markdown(b"%PDF-1.7", name="x.pdf")
+
+    assert converter == "pymupdf"
+    assert error == ""
+    assert "citation checking" in markdown
+    assert called == []
+
+
+def test_docling_still_runs_when_pymupdf_gets_nothing(monkeypatch):
+    """沒有文字層的掃描 PDF，PyMuPDF 交不出東西，docling 還有機會。
+
+    這條是刻意保留 docling 的理由，拿掉就等於砍掉掃描檔的處理能力。
+    """
+
+    import sys, types
+    from src import fulltext_sources
+    from src.document_conversion import ConversionError
+
+    def _boom(data, name):
+        raise ConversionError("IMAGE_ONLY_PDF", "這個 PDF 沒有文字層。")
+
+    monkeypatch.setattr("src.document_conversion.convert_document", _boom)
+    module = types.ModuleType("docling")
+    submodule = types.ModuleType("docling.document_converter")
+
+    class _Ok:
+        def convert(self, path):
+            class _R:
+                class document:
+                    @staticmethod
+                    def export_to_markdown():
+                        return "Text recovered by OCR from a scanned page. " * 30
+            return _R()
+
+    submodule.DocumentConverter = _Ok
+    monkeypatch.setitem(sys.modules, "docling", module)
+    monkeypatch.setitem(sys.modules, "docling.document_converter", submodule)
+
+    markdown, converter, error = fulltext_sources.pdf_to_markdown(b"%PDF-1.7", name="scan.pdf")
+
+    assert converter == "docling"
+    assert "recovered by OCR" in markdown
+    assert error == ""
+
+
+def test_running_footers_are_stripped_from_pdf_full_text() -> None:
+    """PyMuPDF 保留版面上所有文字，PLOS 的頁尾會在全文裡出現一二十次。
+
+    那不是論文內容，留著只是讓證據檢索多出重複雜訊。
+    """
+
+    from src.fulltext_sources import _strip_running_footers
+
+    body = "\n".join([
+        "## Introduction",
+        "Trees respond to drought by closing stomata.",
+        "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21",
+        "Hydraulic failure follows when tension exceeds the threshold.",
+        "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 18 / 21",
+    ])
+
+    cleaned = _strip_running_footers(body)
+
+    assert "0299976" not in cleaned
+    assert "closing stomata" in cleaned
+    assert "Hydraulic failure" in cleaned
+
+
+def test_a_line_that_only_contains_a_footer_as_a_substring_is_kept() -> None:
+    """只刪「整行就是頁尾」的行。
+
+    用片段比對的話，正文被 PDF 併到頁尾同一行時會連正文一起砍掉。
+    這條測資刻意把頁尾和一句正文放在同一行。
+    """
+
+    from src.fulltext_sources import _strip_running_footers
+
+    line = ("Hydraulic failure follows when tension exceeds the threshold. "
+            "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21")
+
+    assert "Hydraulic failure" in _strip_running_footers(line)
+
+
+def test_a_sentence_that_merely_contains_a_doi_is_not_dropped() -> None:
+    """句子裡提到 DOI 不可以被當成頁尾砍掉。"""
+
+    from src.fulltext_sources import _strip_running_footers
+
+    body = "The dataset is published at https://doi.org/10.1371/journal.pone.0299976 and reused here."
+
+    assert _strip_running_footers(body) == body
+
+
+def test_pdf_full_text_comes_back_without_running_footers(monkeypatch) -> None:
+    """清頁尾要真的接在 PDF 轉檔那條路上，不能只有 helper 自己會動。"""
+
+    from src import fulltext_sources
+
+    class _Doc:
+        markdown = "\n".join([
+            "## Results",
+            "Stomatal closure precedes hydraulic failure in both species.",
+            "PLOS ONE | https://doi.org/10.1371/journal.pone.0299976 December 6, 2024 17 / 21",
+        ] + ["Measured xylem tension rose through the drought period. "] * 30)
+
+    monkeypatch.setattr("src.document_conversion.convert_document", lambda data, name: _Doc())
+
+    markdown, converter, error = fulltext_sources.pdf_to_markdown(b"%PDF-1.7", name="x.pdf")
+
+    assert converter == "pymupdf" and error == ""
+    assert "Stomatal closure" in markdown
+    assert "0299976" not in markdown
