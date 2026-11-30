@@ -1,0 +1,9 @@
+﻿dataset,method,native_rows,executed_formal_rows,accuracy,precision,recall,macro_f1,confusion_matrix,reason
+Citation-Integrity/test,jev-v1,606,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+Citation-Integrity/test,jev-v2,606,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+Citation-Integrity/test,jev-v3,606,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+Citation-Integrity/test,llm-direct,606,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+ReferenceErrorDetection/unspecified,jev-v1,250,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+ReferenceErrorDetection/unspecified,jev-v2,250,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+ReferenceErrorDetection/unspecified,jev-v3,250,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold
+ReferenceErrorDetection/unspecified,llm-direct,250,0,N/A,N/A,N/A,N/A,N/A,native_label_semantics_not_aligned; no relabelling or invented gold

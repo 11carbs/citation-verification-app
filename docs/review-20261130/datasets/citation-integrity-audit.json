@@ -1,0 +1,65 @@
+{
+  "dataset": "Citation-Integrity",
+  "rows": 3063,
+  "official_split": true,
+  "splits": {
+    "train": {
+      "rows": 2141,
+      "native_labels": {
+        "ACCURATE": 1308,
+        "IRRELEVANT": 143,
+        "ETIQUETTE": 304,
+        "NOT_SUBSTANTIATE": 189,
+        "OVERSIMPLIFY": 56,
+        "INDIRECT_NOT_REVIEW": 25,
+        "CONTRADICT": 58,
+        "INDIRECT": 35,
+        "MISQUOTE": 23
+      }
+    },
+    "dev": {
+      "rows": 316,
+      "native_labels": {
+        "ACCURATE": 185,
+        "MISQUOTE": 6,
+        "ETIQUETTE": 40,
+        "CONTRADICT": 22,
+        "OVERSIMPLIFY": 8,
+        "NOT_SUBSTANTIATE": 25,
+        "IRRELEVANT": 24,
+        "INDIRECT": 6
+      }
+    },
+    "test": {
+      "rows": 606,
+      "native_labels": {
+        "ACCURATE": 370,
+        "NOT_SUBSTANTIATE": 29,
+        "MISQUOTE": 9,
+        "ETIQUETTE": 73,
+        "OVERSIMPLIFY": 47,
+        "CONTRADICT": 12,
+        "IRRELEVANT": 50,
+        "INDIRECT_NOT_REVIEW": 9,
+        "INDIRECT": 7
+      }
+    }
+  },
+  "reference_articles": {
+    "train": 70,
+    "dev": 10,
+    "test": 20
+  },
+  "reference_split_overlap": {
+    "Train/Dev": [],
+    "Train/Test": [],
+    "Dev/Test": []
+  },
+  "year_fields": "PMCID present; publication years require metadata lookup",
+  "formal_evaluation_ready": false,
+  "blockers": [
+    "Quotation-integrity errors include provenance/etiquette outside current Q2 task",
+    "NOT_SUBSTANTIATE does not distinguish partial support from no usable evidence",
+    "Do not use multivers gold-selected evidence sentences as retrieved model evidence"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "citation-integrity/train": {
+    "accepted": 2141,
+    "max_claim_chars": 1114,
+    "supplied_evidence_in_model_inputs": 0,
+    "input_bytes": 6993899
+  },
+  "citation-integrity/dev": {
+    "accepted": 316,
+    "max_claim_chars": 562,
+    "supplied_evidence_in_model_inputs": 0,
+    "input_bytes": 987581
+  },
+  "citation-integrity/test": {
+    "accepted": 606,
+    "max_claim_chars": 556,
+    "supplied_evidence_in_model_inputs": 0,
+    "input_bytes": 1899286
+  },
+  "reference-errors/unspecified": {
+    "accepted": 250,
+    "max_claim_chars": 551,
+    "supplied_evidence_in_model_inputs": 0,
+    "input_bytes": 652219
+  }
+}

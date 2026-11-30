@@ -267,6 +267,8 @@ class EvidenceResolver:
             notes.append(match_note)
         if reference.ref_number != pair.ref_number:
             notes.append(f"⚠️ 查摘要回傳的 ref 編號（{reference.ref_number}）與這一筆（{pair.ref_number}）不符")
+            return SourceEvidence(ref_number=pair.ref_number, note="；".join(notes),
+                                  full_text=full, reference=reference)
         if _status_value(reference.source_status) == SourceStatus.GOT_ABSTRACT.value \
                 and reference.abstract.strip():
             if not reference.abstract_source:
@@ -371,12 +373,10 @@ def _reused(evidence: SourceEvidence, ref_number: int, *, extra_note: str = "") 
     if extra_note and extra_note in evidence.note:
         extra_note = ""
     note = "；".join(part for part in (extra_note, evidence.note) if part)
-    return SourceEvidence(
-        ref_number=ref_number, text=evidence.text, basis=evidence.basis,
-        source=evidence.source, url=evidence.url, converter=evidence.converter,
-        note=note, full_text=evidence.full_text, reference=evidence.reference,
-        reused=True,
-    )
+    reference = evidence.reference
+    if reference is not None and reference.ref_number == evidence.ref_number:
+        reference = replace(reference, ref_number=ref_number)
+    return replace(evidence, ref_number=ref_number, reference=reference, note=note, reused=True)
 
 
 def _prefer_handoff_metadata(meta: ReferenceMetadata,

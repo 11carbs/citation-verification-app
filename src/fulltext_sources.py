@@ -32,7 +32,7 @@ OpenAlex 額度（2026-11-26 實測免費金鑰）：每日 US$1 ＝ 10,000 cred
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
 from html.parser import HTMLParser
@@ -46,6 +46,7 @@ from xml.etree import ElementTree
 
 import requests
 
+from src.abstract_sources import AbstractHTML, abstract_problem
 from src.reference_lookup import TITLE_MATCH, normalize_title, title_similarity
 from src.reference_metadata import ReferenceMetadata, reference_cache_key, url_identifies_work
 
@@ -71,9 +72,9 @@ MAX_TRACE_RECORDS = 500
 DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
 # 存進快取的是「結論」，不只是下載的位元組。判斷規則改了就要讓舊檔失效，
 # 否則同一筆 ref 會因為有沒有快取而得到不同的來源狀態。
-# 5 而不是 3：第三人的整合分支已經推到 4，取最大值才能保證不論誰先合併，
-# 舊的 docling 轉檔結果都會失效。換轉檔器等於換判斷規則，不推版本號的話
-# 快取會讓新轉檔器無聲失效——同一筆 ref 會因為有沒有快取而得到不同的內容。
+# 5 而不是 3 或 4：兩條分支各自推過版本號（整合分支 4、取全文分支 5），
+# 合併時一律取最大值。換轉檔器、改判斷規則都等於換快取語意，版本號沒往上推的話，
+# 舊檔會讓新規則無聲失效——同一筆 ref 會因為有沒有快取而得到不同的內容。
 CACHE_SCHEMA_VERSION = 5
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
@@ -183,6 +184,7 @@ class FullTextResult:
     note: str = ""
     attempts: tuple[dict, ...] = ()
     cache_hit: bool = False
+    resolved_url: str = ""
 
     @property
     def ok(self) -> bool:
@@ -218,6 +220,7 @@ class Download:
     content_type: str = ""
     body: bytes = b""
     error: str = ""
+    resolved_url: str = ""
 
     @property
     def ok(self) -> bool:
@@ -262,10 +265,20 @@ class RequestsDownloader:
         self.max_bytes = max_bytes
         self.session = session or requests.Session()
         self.attempts: list[dict] = []
+        self.wait_seconds = 0.0
+        self.retry_attempts = 0
+        self.download_seconds = 0.0
         self._last_call: dict[str, float] = {}
         self._cooldown: dict[str, float] = {}
 
     def get(self, url: str, params: dict | None = None, *, accept: str = "") -> Download:
+        started = time.monotonic()
+        try:
+            return self._get(url, params, accept=accept)
+        finally:
+            self.download_seconds += time.monotonic() - started
+
+    def _get(self, url: str, params: dict | None, *, accept: str) -> Download:
         host = urlsplit(url).netloc
         now = time.monotonic()
         if self._cooldown.get(host, 0.0) > now:
@@ -276,9 +289,13 @@ class RequestsDownloader:
         interval = HOST_MIN_INTERVAL.get(host, self.min_interval)
         error = ""
         for attempt in range(self.retries):
+            if attempt:
+                self.retry_attempts += 1
             wait = interval - (time.monotonic() - self._last_call.get(host, 0.0))
             if wait > 0:
+                started = time.monotonic()
                 time.sleep(wait)
+                self.wait_seconds += time.monotonic() - started
             self._last_call[host] = time.monotonic()
             event = self._trace(url, sent=True)
             try:
@@ -312,9 +329,12 @@ class RequestsDownloader:
                     return Download(status=response.status_code,
                                     error=f"檔案超過 {self.max_bytes // (1024 * 1024)} MB 上限")
                 event["bytes"] = len(body)
+                response_url = getattr(response, "url", "")
+                final = urlsplit(response_url if isinstance(response_url, str) else "")
+                resolved = f"{final.scheme}://{final.hostname}{final.path}" if final.hostname else ""
                 return Download(status=response.status_code,
                                 content_type=str(response.headers.get("Content-Type", "")),
-                                body=body)
+                                body=body, resolved_url=resolved)
         return Download(error=error or "下載失敗")
 
     def _read(self, response: requests.Response) -> bytes | None:
@@ -420,13 +440,14 @@ class _TextHTML(HTMLParser):
     """沒有 trafilatura 時的後備：丟掉腳本與版面元素，保留標題與段落。"""
 
     _DROP = {"script", "style", "nav", "header", "footer", "aside", "form", "noscript"}
-    _BLOCK = {"p", "div", "section", "article", "li", "br", "tr", "blockquote"}
+    _BLOCK = {"p", "div", "section", "article", "li", "br", "tr", "td", "th", "blockquote"}
     _HEADING = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._depth = 0
         self._heading = 0
+        self._list_item = False
         self._parts: list[str] = []
         self._buffer: list[str] = []
 
@@ -438,12 +459,16 @@ class _TextHTML(HTMLParser):
             self._heading = self._HEADING[tag]
         elif tag in self._BLOCK:
             self._flush()
+            if tag == "li":
+                self._list_item = True
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self._DROP:
             self._depth = max(0, self._depth - 1)
         elif tag in self._HEADING or tag in self._BLOCK:
             self._flush()
+            if tag == "li":
+                self._list_item = False
 
     def handle_data(self, data: str) -> None:
         if self._depth == 0 and data.strip():
@@ -455,7 +480,8 @@ class _TextHTML(HTMLParser):
         if not text:
             self._heading = 0
             return
-        self._parts.append(f"{'#' * self._heading} {text}" if self._heading else text)
+        prefix = f"{'#' * self._heading} " if self._heading else "- " if self._list_item else ""
+        self._parts.append(prefix + text)
         self._heading = 0
 
     @property
@@ -601,6 +627,7 @@ class FullTextCache:
             converter=str(record.get("converter", "")),
             note=str(record.get("note", "")),
             cache_hit=True,
+            resolved_url=str(record.get("resolved_url", "")),
         )
 
     def put(self, key: str, result: FullTextResult) -> None:
@@ -618,6 +645,7 @@ class FullTextCache:
                 "url": result.url,
                 "converter": result.converter,
                 "note": result.note,
+                "resolved_url": result.resolved_url,
             }, ensure_ascii=False), encoding="utf-8")
         except OSError:
             return
@@ -641,7 +669,8 @@ class _Run:
         self.notes.append(text)
 
     def keep(self, result: FullTextResult) -> None:
-        if self.fallback is None:
+        if self.fallback is None or (result.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+                                    and self.fallback.status is not FullTextStatus.ABSTRACT_PAGE_ONLY):
             self.fallback = result
 
     @property
@@ -669,6 +698,7 @@ class FullTextFetcher:
         # 而且 OpenAlex 的篇名查每次 10 credits，每天只有 1,000 次。
         # 真的不要快取（例如單元測試）就明寫 cache=None。
         self.cache: FullTextCache | None = FullTextCache() if cache is _UNSET else cache
+        self.conversion_seconds = 0.0
 
     # ---- 對外 ----
     def fetch(self, meta: ReferenceMetadata) -> FullTextResult:
@@ -895,7 +925,9 @@ class FullTextFetcher:
             run.note(f"Europe PMC 全文下載失敗（{_reason(download)}）")
             return FullTextResult(status=FullTextStatus.FETCH_FAILED,
                                   source="europe_pmc_xml", url=url)
+        started = time.monotonic()
         markdown = jats_to_markdown(download.text)
+        self.conversion_seconds += time.monotonic() - started
         if not markdown.strip():
             run.note("Europe PMC 的 JATS XML 解析不出內文")
             result = FullTextResult(status=FullTextStatus.CONVERT_FAILED,
@@ -908,7 +940,7 @@ class FullTextFetcher:
             run.keep(result)
             return result
         run.note("用 Europe PMC 的 JATS XML 取得全文")
-        return result
+        return replace(result, resolved_url=download.resolved_url)
 
     def _from_pdf_url(self, url: str, run: _Run, *, source: str = "oa_pdf") -> FullTextResult:
         download = self.downloader.get(url, accept="application/pdf")
@@ -921,10 +953,12 @@ class FullTextFetcher:
         if download.looks_like_html and not download.looks_like_pdf:
             run.note("標示為 PDF 的連結實際回傳 HTML，改用 HTML 解析")
             return self._convert_html(download, url, run, source="oa_html")
-        return self._from_pdf(download.body, source, url, run)
+        return replace(self._from_pdf(download.body, source, url, run), resolved_url=download.resolved_url)
 
     def _from_pdf(self, data: bytes, source: str, url: str, run: _Run) -> FullTextResult:
+        started = time.monotonic()
         markdown, converter, error = pdf_to_markdown(data)
+        self.conversion_seconds += time.monotonic() - started
         if not converter:
             run.note("本機沒有安裝 docling，PDF 轉不了（不是文獻的問題）")
             result = FullTextResult(status=FullTextStatus.NO_CONVERTER, source=source, url=url)
@@ -957,7 +991,7 @@ class FullTextFetcher:
             return FullTextResult(status=FullTextStatus.FETCH_FAILED, source=source, url=url)
         if download.looks_like_pdf:
             run.note(f"{label}直接回傳 PDF")
-            return self._from_pdf(download.body, pdf_source, url, run)
+            return replace(self._from_pdf(download.body, pdf_source, url, run), resolved_url=download.resolved_url)
         result = self._convert_html(download, url, run, source=source)
         if result.ok:
             run.note(f"用{label}的 HTML 取得全文")
@@ -1005,7 +1039,40 @@ class FullTextFetcher:
         return None
 
     def _convert_html(self, download: Download, url: str, run: _Run, *, source: str) -> FullTextResult:
+        started = time.monotonic()
         markdown, converter = html_to_markdown(download.text)
+        self.conversion_seconds += time.monotonic() - started
+        # Publisher record pages can exceed the length threshold because the
+        # same abstract is repeated in BibTeX/MODS/correction forms. Use the
+        # existing explicit publisher abstract parser, never that repeated UI.
+        record = AbstractHTML(download.text)
+        abstract = record.publisher_abstract
+        repository_record = any(re.fullmatch(r"/items/[0-9a-f-]{36}/?", urlsplit(locator).path, re.I)
+                                for locator in (url, download.resolved_url) if locator)
+        if repository_record and not abstract:
+            metadata = {key.casefold(): value for key, value in record.metadata.items()}
+            abstract = metadata.get("dc.description.abstract", "") or metadata.get("dcterms.abstract", "")
+        if abstract and not abstract_problem(abstract):
+            result = FullTextResult(
+                FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract, source, url, converter,
+                "官方書目頁明確摘要欄位；書目匯出、選單及重複摘要不算全文",
+                resolved_url=download.resolved_url,
+            )
+            run.note(result.note)
+            run.keep(result)
+            return result
+        if repository_record:
+            # An item UUID identifies a repository catalogue record, not the
+            # attached full-text bitstream. Without an explicit abstract field,
+            # continue to PDF/abstract lookup rather than assert full text.
+            result = FullTextResult(
+                FullTextStatus.TOO_SHORT, source=source, url=url, converter=converter,
+                note="典藏書目紀錄頁；未辨識明確摘要欄位，不能當作全文",
+                resolved_url=download.resolved_url,
+            )
+            run.note(result.note)
+            run.keep(result)
+            return result
         if not markdown.strip():
             run.note(f"{url} 解析不出內文")
             result = FullTextResult(status=FullTextStatus.CONVERT_FAILED, source=source,
@@ -1016,7 +1083,7 @@ class FullTextFetcher:
         if result.status in _KEEP_AS_FALLBACK:
             run.note(f"{url}：{result.note}")
             run.keep(result)
-        return result
+        return replace(result, resolved_url=download.resolved_url)
 
     # ---- OpenAlex 路由 ----
     def _openalex_locations(self, meta: ReferenceMetadata, run: _Run) -> list[dict]:
@@ -1248,6 +1315,27 @@ def _converted(markdown: str, source: str, url: str, converter: str, note: str,
     if not body:
         return FullTextResult(status=FullTextStatus.CONVERT_FAILED, source=source, url=url,
                               converter=converter, note=note)
+    # References and figure captions can make a subscription preview arbitrarily
+    # long. This explicit publisher notice is stronger than length or References.
+    # Vague subscription links in an OA paper's footer are not enough to reject it.
+    preview = re.search(
+            r"(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?this is a preview of subscription content\b",
+            body, re.I)
+    if min_chars > 0 and converter in _LANDING_PAGE_CONVERTERS and preview:
+        abstract_heading = _ABSTRACT_HEADING_RE.search(body[:preview.start()])
+        if abstract_heading:
+            abstract = body[abstract_heading.end():preview.start()].strip()
+            abstract = re.split(r"\n[ \t]*#{1,6}[ \t]+", abstract, maxsplit=1)[0].strip()
+            if abstract and not abstract_problem(abstract):
+                return FullTextResult(
+                    FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract,
+                    source, url, converter,
+                    "；".join(p for p in (note, "訂閱預覽著陸頁只保留明確摘要，後面的參考文獻不算全文") if p),
+                )
+        return FullTextResult(
+            status=FullTextStatus.TOO_SHORT, markdown=body, source=source, url=url, converter=converter,
+            note="；".join(p for p in (note, "出版社明確標示為訂閱預覽；即使含長篇參考文獻也不是全文") if p),
+        )
     if len(body) < min_chars:
         # 擋爬蟲頁、同意書頁、JS 版面殼都會轉出幾十到幾百字。放行的話來源欄會寫
         # 「拿到全文」，實際上判斷端拿到的是垃圾，看起來卻像有憑有據。
@@ -1300,12 +1388,8 @@ def _with_note(result: FullTextResult, run: _Run) -> FullTextResult:
     if len(parts) == 2 and parts[1] in parts[0]:
         parts.pop()
     note = "；".join(parts)
-    return FullTextResult(status=result.status, markdown=result.markdown, source=result.source,
-                          url=result.url, converter=result.converter, note=note,
-                          attempts=result.attempts, cache_hit=result.cache_hit)
+    return replace(result, note=note)
 
 
 def _replace_attempts(result: FullTextResult, attempts: tuple[dict, ...]) -> FullTextResult:
-    return FullTextResult(status=result.status, markdown=result.markdown, source=result.source,
-                          url=result.url, converter=result.converter, note=result.note,
-                          attempts=attempts, cache_hit=result.cache_hit)
+    return replace(result, attempts=attempts)

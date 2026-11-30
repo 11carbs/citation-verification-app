@@ -1,0 +1,9 @@
+{
+  "type": "offline_resume_probe_on_real_completed_checkpoint",
+  "cases": 50,
+  "new_model_calls": 0,
+  "new_source_calls": 0,
+  "records_unchanged": true,
+  "api_call_records_unchanged": true,
+  "paid_model_retest": false
+}

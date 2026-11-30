@@ -1,0 +1,52 @@
+{
+  "2024.acl-long.172": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "2024.emnlp-main.463": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "2025.naacl-long.23": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "journal.pone.0299976": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "journal.pone.0311493": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "journal.pone.0322104": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "journal.pone.0330694": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "kim24d": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "regol25a": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  },
+  "yang24ae": {
+    "rows": 20,
+    "replayed": true,
+    "new_model_requests": 0
+  }
+}

@@ -1,0 +1,107 @@
+"""Whole-paper UI checks and replay use offline, synthetic model responses."""
+from io import BytesIO
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from docx import Document
+import pymupdf
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from scripts import stage_two
+from src.document_conversion import convert_document
+from src.fulltext_sources import FullTextFetcher, FullTextResult, FullTextStatus, ManualUpload
+from src.handoff_bundle import build_handoff_bundle
+from src.schemas import EvidenceBasis
+from src.source_evidence import EvidenceResolver
+from src.stage_two_inputs import PreparedReference
+from src.stage_two_web import UploadEvidenceProvider, checked_replay, run_web_review
+from src.whole_paper import extract_whole_paper
+
+
+PAGE = Path(__file__).parents[1] / "pages" / "1_Document_conversion.py"
+TITLE = "Masked training in language models"
+DOI = "10.5555/fixture"
+
+
+def paper_bytes(extension):
+    if extension == "pdf":
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_text((72, 72), "The work used masked training [1].")
+            page.insert_text((72, 120), "References")
+            page.insert_text((72, 144), f'[1] A. Writer, "{TITLE}," 2024, doi: {DOI}.')
+            return pdf.tobytes()
+    doc = Document()
+    doc.add_paragraph("The work used masked training (Writer, 2024).")
+    doc.add_heading("References", 1)
+    doc.add_paragraph(f"Writer, A. (2024). {TITLE}. https://doi.org/{DOI}")
+    stream = BytesIO()
+    doc.save(stream)
+    return stream.getvalue()
+
+
+def bundle_for(extension):
+    converted = convert_document(paper_bytes(extension), f"paper.{extension}")
+    return json.loads(build_handoff_bundle(converted, extract_whole_paper(converted)).to_json_bytes())
+
+
+@pytest.mark.parametrize("extension", ["pdf", "docx"])
+def test_page_runs_and_reuses_existing_results(extension, monkeypatch, tmp_path):
+    calls = []
+    transport = stage_two.simulated_transport
+
+    def capture(endpoint, body):
+        calls.append(body)
+        return transport(endpoint, body)
+
+    monkeypatch.setattr(stage_two, "simulated_transport", capture)
+    monkeypatch.chdir(tmp_path)
+    app = AppTest.from_file(str(PAGE), default_timeout=15).run()
+    app.file_uploader[0].set_value((f"paper.{extension}", paper_bytes(extension), "application/octet-stream")).run()
+    app.button[0].click().run()
+    assert not app.exception and not calls
+    review = next(button for button in app.button if button.label == "開始／續跑查核")
+    review.click().run()
+    assert not app.exception
+    outcome, csv_data, replayed = app.session_state["stage_two_web_result"]
+    assert {row["status"] for row in outcome["results"]} == {"title_only", "completed"}
+    assert len(calls) == 3 and csv_data and not replayed
+    app.run()
+    assert len(calls) == 3
+    review = next(button for button in app.button if button.label == "開始／續跑查核")
+    review.click().run()
+    assert len(calls) == 3
+
+
+def test_replay_binds_original_to_saved_result_without_models(tmp_path):
+    bundle = bundle_for("pdf")
+    result, _ = run_web_review(bundle, ("jev-v1",), 5, tmp_path, {}, simulated=True)
+    raw = json.dumps(result).encode()
+    replay = checked_replay(raw, bundle)
+    assert replay["summary"]["replayed"] and replay["results"] == result["results"]
+    result["results"][0]["case"]["ref_raw"] = "Another article"
+    with pytest.raises(ValueError, match="書目"):
+        checked_replay(json.dumps(result).encode(), bundle)
+
+
+@pytest.mark.parametrize(("supplied_doi", "expected_source"), [(DOI, "manual_upload"), ("10.5555/other", "automatic")])
+@pytest.mark.parametrize("heading", ["", "# ", "## "])
+def test_manual_upload_is_verified_against_the_paired_reference(supplied_doi, expected_source, heading):
+    from src.stage_two_inputs import _from_batch
+
+    case = _from_batch(bundle_for("pdf"))[0].case
+    ref = PreparedReference(TITLE, DOI, identity_status="crossref_doi", version="fixture-edition")
+    fetcher = FullTextFetcher(cache=None)
+    fetcher.fetch = lambda meta: FullTextResult(FullTextStatus.GOT_FULL_TEXT,
+                                               "Experiments in the work used masked training.",
+                                               "automatic", "https://example.org/work")
+    manual = ManualUpload("cited.md", (f"{heading}{TITLE}\n\nDOI: {supplied_doi}\n\n## Methods\n\n"
+                                      + "The work used masked training across different configurations. " * 25).encode())
+    provider = UploadEvidenceProvider(EvidenceResolver(fetcher, SimpleNamespace()), (case.ref_id, manual))
+    evidence = provider.retrieve(case, ref)
+    assert evidence.basis == EvidenceBasis.FULL_TEXT and evidence.source == expected_source
+    assert (evidence.acquisition == "manual_upload") == (expected_source == "manual_upload")
+    if expected_source == "automatic":
+        assert "未採用" in evidence.note

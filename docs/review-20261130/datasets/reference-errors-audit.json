@@ -1,0 +1,20 @@
+{
+  "dataset": "ReferenceErrorDetection",
+  "rows": 250,
+  "native_labels": {
+    "Unsubstantiate": 112,
+    "Partially substantiate": 14,
+    "Fully substantiate": 124
+  },
+  "official_split": false,
+  "citing_doi_count": 250,
+  "reference_doi_count": 250,
+  "abstract_count": 242,
+  "year_fields": "not supplied; no year inferred from DOI",
+  "formal_evaluation_ready": false,
+  "blockers": [
+    "No published development/held-out split",
+    "Partial means minor error, not our partial support or insufficient evidence",
+    "Unsubstantiated conflates contradiction, unrelatedness and missing information"
+  ]
+}

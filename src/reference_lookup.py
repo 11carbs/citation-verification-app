@@ -234,12 +234,19 @@ class RequestsClient:
         self._scholar_schedule = scholar_schedule
         self.request_source = request_source
         self.attempts: list[dict] = []
+        self.wait_seconds = 0.0
+        self.retry_attempts = 0
+
+    def _sleep(self, delay: float) -> None:
+        start = time.monotonic()
+        time.sleep(delay)
+        self.wait_seconds += time.monotonic() - start
 
     def _wait_for_scholar(self, host: str, delay: float) -> bool:
         if host != _S2_HOST or not self._scholar_retry_available or delay > DEFAULT_RETRY_AFTER:
             return False
         self._scholar_retry_available = False
-        time.sleep(delay)
+        self._sleep(delay)
         return True
 
     def get(self, url: str, params: dict | None = None, headers: dict | None = None) -> HttpResult:
@@ -273,6 +280,8 @@ class RequestsClient:
 
         error = ""
         for attempt in range(self.retries):
+            if attempt:
+                self.retry_attempts += 1
             last_call = self._last_call
             if schedule is not None:
                 last_call = max(last_call, schedule.last_call)
@@ -284,7 +293,7 @@ class RequestsClient:
                 interval = self.min_interval
             wait = interval - (time.monotonic() - last_call)
             if wait > 0:
-                time.sleep(wait)
+                self._sleep(wait)
             self._last_call = time.monotonic()
             if schedule is not None:
                 schedule.last_call = self._last_call
@@ -296,7 +305,7 @@ class RequestsClient:
                 error = f"連線失敗：{type(exc).__name__}"
                 event.update(reason=type(exc).__name__, elapsed_ms=round((time.monotonic() - self._last_call) * 1000))
                 if attempt + 1 < self.retries:
-                    time.sleep(2**attempt)
+                    self._sleep(2**attempt)
                 continue
             event.update(status=response.status_code, elapsed_ms=round((time.monotonic() - self._last_call) * 1000))
             prepared = response.request
@@ -325,7 +334,7 @@ class RequestsClient:
             if response.status_code >= 500:
                 error = f"HTTP {response.status_code}"
                 if attempt + 1 < self.retries:
-                    time.sleep(2**attempt)
+                    self._sleep(2**attempt)
                 continue
             if (host in _HTML_HOSTS or official_web_source(url)) and response.ok:
                 return response.status_code, {"html": response.text}, ""
@@ -861,16 +870,20 @@ class ReferenceLookupAdapter:
         self._scholar_cache = scholar_cache if scholar_cache is not None else {}
 
     def lookup(self, pair: CitationPair) -> ReferenceLookupResult:
-        meta = extract_reference_metadata(pair.ref_raw)
+        return self.lookup_with_metadata(pair, extract_reference_metadata(pair.ref_raw))
+
+    def lookup_with_metadata(self, pair: CitationPair, meta: ReferenceMetadata, *,
+                             cache_scope: str | None = None) -> ReferenceLookupResult:
+        """Reuse the same fallback with metadata already checked by the caller."""
         # 用書目本身當鍵，不可以用 ref 編號：同一個 adapter 跑第二篇論文時，
         # 第二篇的 [1] 會拿到第一篇 [1] 的摘要
-        memo = _memo_key(meta, pair.ref_raw)
+        memo = _memo_key(meta, pair.ref_raw) if cache_scope is None else "scoped:" + cache_scope
         if memo in self._cache:
             cached = self._cache[memo]
             return replace(cached, ref_number=pair.ref_number, attempts=(),
                            source_note=f"{cached.source_note}；沿用本次查詢結果")
 
-        cached = self._scholar_cache.get(meta)
+        cached = self._scholar_cache.get(meta) if cache_scope is None else None
         if cached is not None:
             result = replace(
                 cached,
@@ -902,9 +915,10 @@ class ReferenceLookupAdapter:
             abstract_url=found["abstract_url"],
             attempts=tuple(trace[trace_start:]) if isinstance(trace, list) else (),
         )
-        self._cache[memo] = result
+        if cache_scope is None or status == SourceStatus.GOT_ABSTRACT:
+            self._cache[memo] = result
         if (
-            status is SourceStatus.GOT_ABSTRACT
+            cache_scope is None and status is SourceStatus.GOT_ABSTRACT
             and result.abstract_source == "semantic_scholar"
             and result.abstract.strip()
         ):

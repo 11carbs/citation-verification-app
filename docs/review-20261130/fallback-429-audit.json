@@ -1,0 +1,231 @@
+{
+  "events_by_host": {
+    "api.semanticscholar.org": 15,
+    "export.arxiv.org": 3
+  },
+  "cases": [
+    {
+      "document_id": "doc_14b69e6caf0af7ee",
+      "pair_id": "pair_0012",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "title_only",
+      "evidence_basis": "篇名",
+      "source": "",
+      "source_identity": "low_score"
+    },
+    {
+      "document_id": "doc_2f017708fdd0942b",
+      "pair_id": "pair_0021",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_2f017708fdd0942b",
+      "pair_id": "pair_0093",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_2f017708fdd0942b",
+      "pair_id": "pair_0099",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "openalex",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_410776768ed1a286",
+      "pair_id": "pair_0004",
+      "429_events": 1,
+      "hosts": [
+        "export.arxiv.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "全文",
+      "source": "arxiv_html",
+      "source_identity": "source_unchecked"
+    },
+    {
+      "document_id": "doc_410776768ed1a286",
+      "pair_id": "pair_0011",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_410776768ed1a286",
+      "pair_id": "pair_0019",
+      "429_events": 1,
+      "hosts": [
+        "export.arxiv.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "全文",
+      "source": "arxiv_html",
+      "source_identity": "source_unchecked"
+    },
+    {
+      "document_id": "doc_4c305c83211e0bb2",
+      "pair_id": "pair_0034",
+      "429_events": 1,
+      "hosts": [
+        "export.arxiv.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "全文",
+      "source": "arxiv_html",
+      "source_identity": "source_unchecked"
+    },
+    {
+      "document_id": "doc_4d9769e0367defbe",
+      "pair_id": "pair_0001",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_4d9769e0367defbe",
+      "pair_id": "pair_0012",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_4d9769e0367defbe",
+      "pair_id": "pair_0079",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "openalex",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_4d9769e0367defbe",
+      "pair_id": "pair_0083",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "openalex",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_4ecdfd0fb24b0ffd",
+      "pair_id": "pair_0002",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "openalex",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_4ecdfd0fb24b0ffd",
+      "pair_id": "pair_0014",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "title_only",
+      "evidence_basis": "篇名",
+      "source": "",
+      "source_identity": "crossref_match"
+    },
+    {
+      "document_id": "doc_4ecdfd0fb24b0ffd",
+      "pair_id": "pair_0113",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "title_only",
+      "evidence_basis": "篇名",
+      "source": "",
+      "source_identity": "crossref_match"
+    },
+    {
+      "document_id": "doc_a4eaccfab1e3c284",
+      "pair_id": "pair_0001",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_a4eaccfab1e3c284",
+      "pair_id": "pair_0033",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "openalex",
+      "source_identity": "linked_to_checked_reference"
+    },
+    {
+      "document_id": "doc_df35868c3364cb77",
+      "pair_id": "pair_0045",
+      "429_events": 1,
+      "hosts": [
+        "api.semanticscholar.org"
+      ],
+      "final_status": "completed",
+      "evidence_basis": "摘要",
+      "source": "Crossref",
+      "source_identity": "linked_to_checked_reference"
+    }
+  ],
+  "missing_title_reasons": {
+    "low_score": 15,
+    "author_mismatch": 1,
+    "lookup_failed": 1
+  },
+  "content_after_429_cases": 15,
+  "checked_content_after_429_cases": 12
+}

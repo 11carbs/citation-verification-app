@@ -1,0 +1,704 @@
+{
+  "purpose": "real_functional_integration_not_formal_accuracy",
+  "by_method": {
+    "jev-v1": {
+      "saved": 50,
+      "status": {
+        "completed": 28,
+        "title_only": 3,
+        "q1_stopped": 2,
+        "missing_title": 17
+      },
+      "common_predictions": {
+        "supported": 4,
+        "unsupported": 27,
+        "uncertain": 2,
+        "<no prediction>": 17
+      },
+      "content_native_predictions": {
+        "支持": 4,
+        "不支持": 22,
+        "不確定": 2
+      },
+      "accuracy": null,
+      "precision": null,
+      "recall": null,
+      "macro_f1": null,
+      "reason_no_accuracy": "No independently adjudicated gold for these50 PDF functional cases",
+      "efficiency": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 1818.1449999997858,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 1333.9519999998738,
+        "q1_seconds": 20.78100000001723,
+        "q2_seconds": 21.14199999999255,
+        "llm_seconds": null,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 64,
+          "http_attempts": 64,
+          "known_usd": 0.001536444,
+          "calls_with_cost": 64,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      }
+    },
+    "jev-v2": {
+      "saved": 50,
+      "status": {
+        "completed": 28,
+        "title_only": 3,
+        "q1_stopped": 2,
+        "missing_title": 17
+      },
+      "common_predictions": {
+        "supported": 3,
+        "unsupported": 6,
+        "uncertain": 24,
+        "<no prediction>": 17
+      },
+      "content_native_predictions": {
+        "fully_supported": 3,
+        "partially_supported": 14,
+        "insufficient_evidence": 10,
+        "unsupported": 1
+      },
+      "accuracy": null,
+      "precision": null,
+      "recall": null,
+      "macro_f1": null,
+      "reason_no_accuracy": "No independently adjudicated gold for these50 PDF functional cases",
+      "efficiency": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 1816.3299999998126,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 1333.9519999998738,
+        "q1_seconds": 20.78100000001723,
+        "q2_seconds": 19.327000000019325,
+        "llm_seconds": null,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 64,
+          "http_attempts": 64,
+          "known_usd": 0.0016905,
+          "calls_with_cost": 64,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      }
+    },
+    "jev-v3": {
+      "saved": 50,
+      "status": {
+        "completed": 28,
+        "title_only": 3,
+        "q1_stopped": 2,
+        "missing_title": 17
+      },
+      "common_predictions": {
+        "supported": 3,
+        "unsupported": 8,
+        "uncertain": 22,
+        "<no prediction>": 17
+      },
+      "content_native_predictions": {
+        "fully_supported": 3,
+        "insufficient_evidence": 9,
+        "partially_supported": 13,
+        "unsupported": 3
+      },
+      "accuracy": null,
+      "precision": null,
+      "recall": null,
+      "macro_f1": null,
+      "reason_no_accuracy": "No independently adjudicated gold for these50 PDF functional cases",
+      "efficiency": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 1816.4599999998463,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 1333.9519999998738,
+        "q1_seconds": 20.78100000001723,
+        "q2_seconds": 19.457000000053085,
+        "llm_seconds": null,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 64,
+          "http_attempts": 64,
+          "known_usd": 0.001823388,
+          "calls_with_cost": 64,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      }
+    },
+    "llm-direct": {
+      "saved": 50,
+      "status": {
+        "completed": 33,
+        "missing_title": 17
+      },
+      "common_predictions": {
+        "supported": 13,
+        "uncertain": 20,
+        "<no prediction>": 17
+      },
+      "content_native_predictions": {
+        "supported": 13,
+        "uncertain": 20
+      },
+      "accuracy": null,
+      "precision": null,
+      "recall": null,
+      "macro_f1": null,
+      "reason_no_accuracy": "No independently adjudicated gold for these50 PDF functional cases",
+      "efficiency": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 481.55199999993783,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 0.0,
+        "q1_seconds": null,
+        "q2_seconds": null,
+        "llm_seconds": 39.28200000003562,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 33,
+          "http_attempts": 33,
+          "known_usd": 0.0038612,
+          "calls_with_cost": 33,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      }
+    }
+  },
+  "efficiency": {
+    "execution_mode": "shared",
+    "cache_profile_requested": "cold",
+    "resumed": false,
+    "checkpoint": {
+      "sessions": 1,
+      "steps_present_at_session_start": 0
+    },
+    "simulated": false,
+    "fixed_evidence_cases": 0,
+    "actual_batch_wall_seconds": 1895.7649999999849,
+    "actual_batch_api_cost": {
+      "model_calls": 153,
+      "http_attempts": 153,
+      "known_usd": 0.007562996,
+      "calls_with_cost": 153,
+      "calls_without_live_cost": 0,
+      "simulated_calls": 0,
+      "incomplete_cost": false
+    },
+    "observed_source_stage_counts": {
+      "bibliography_title_seconds": 50,
+      "fulltext_download_seconds": 31,
+      "fulltext_fetch_convert_seconds": 31,
+      "fulltext_wait_seconds": 31,
+      "markdown_conversion_seconds": 31,
+      "passage_retrieval_seconds": 10,
+      "abstract_fallback_seconds": 15,
+      "abstract_wait_seconds": 15
+    },
+    "source_stage_seconds": {
+      "bibliography_title_seconds": 442.2699999999022,
+      "bibliography_wait_seconds": 15.140999999974156,
+      "evidence_pipeline_seconds": 1333.9519999998738,
+      "fulltext_download_seconds": 736.3139999998966,
+      "fulltext_fetch_convert_seconds": 738.1429999999236,
+      "fulltext_wait_seconds": 0.01600000000325963,
+      "markdown_conversion_seconds": 1.0160000000032596,
+      "passage_retrieval_seconds": 1.4689999999827705,
+      "abstract_fallback_seconds": 594.292999999976,
+      "abstract_wait_seconds": 39.14300000004005
+    },
+    "source_retry_attempts": {
+      "bibliography_retry_attempts": 9,
+      "fulltext_retry_attempts": 12,
+      "abstract_retry_attempts": 19
+    },
+    "source_wait_seconds_included": {
+      "bibliography_wait_seconds": 15.140999999974156,
+      "fulltext_wait_seconds": 0.01600000000325963,
+      "abstract_wait_seconds": 39.14300000004005
+    },
+    "source_cache_hits": {
+      "bibliography": 1,
+      "fulltext": 0,
+      "abstract": 0
+    },
+    "model_and_retry_seconds": {
+      "q1": 20.78100000001723,
+      "jev-v1": 19.11099999997532,
+      "jev-v2": 17.296000000002095,
+      "jev-v3": 17.426000000035856,
+      "llm-direct": 39.28200000003562,
+      "title_fallback": 2.0310000000172295
+    },
+    "model_wait_seconds_included": {
+      "q1": 0.0,
+      "jev-v1": 0.0,
+      "jev-v2": 0.0,
+      "jev-v3": 0.0,
+      "llm-direct": 0.0,
+      "title_fallback": 0.0
+    },
+    "methods": {
+      "jev-v1": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 1818.1449999997858,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 1333.9519999998738,
+        "q1_seconds": 20.78100000001723,
+        "q2_seconds": 21.14199999999255,
+        "llm_seconds": null,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 64,
+          "http_attempts": 64,
+          "known_usd": 0.001536444,
+          "calls_with_cost": 64,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      },
+      "jev-v2": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 1816.3299999998126,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 1333.9519999998738,
+        "q1_seconds": 20.78100000001723,
+        "q2_seconds": 19.327000000019325,
+        "llm_seconds": null,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 64,
+          "http_attempts": 64,
+          "known_usd": 0.0016905,
+          "calls_with_cost": 64,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      },
+      "jev-v3": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 1816.4599999998463,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 1333.9519999998738,
+        "q1_seconds": 20.78100000001723,
+        "q2_seconds": 19.457000000053085,
+        "llm_seconds": null,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 64,
+          "http_attempts": 64,
+          "known_usd": 0.001823388,
+          "calls_with_cost": 64,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      },
+      "llm-direct": {
+        "measurement": "shared_stage_estimate",
+        "independent_wall_seconds": null,
+        "attributed_phase_seconds": 481.55199999993783,
+        "bibliography_title_seconds": 442.2699999999022,
+        "evidence_pipeline_seconds": 0.0,
+        "q1_seconds": null,
+        "q2_seconds": null,
+        "llm_seconds": 39.28200000003562,
+        "model_wait_seconds_included": 0.0,
+        "attributed_api_cost": {
+          "model_calls": 33,
+          "http_attempts": 33,
+          "known_usd": 0.0038612,
+          "calls_with_cost": 33,
+          "calls_without_live_cost": 0,
+          "simulated_calls": 0,
+          "incomplete_cost": false
+        }
+      }
+    }
+  },
+  "evidence": {
+    "all_sampled_pairs": 50,
+    "acquisition_attempted": 31,
+    "q1_stopped": 2,
+    "by_actual_basis": {
+      "全文": 10,
+      "篇名": 3,
+      "摘要": 18
+    },
+    "fulltext_per_all": 0.2,
+    "abstract_per_all": 0.36,
+    "content_per_all": 0.56,
+    "identity_status": {
+      "linked_to_checked_reference": 24,
+      "low_score": 1,
+      "source_unchecked": 4,
+      "crossref_match": 2
+    },
+    "content_unavailable_pairs": 20,
+    "q1_stop_is_not_acquisition_failure": true,
+    "fulltext_download_convert_reported_success": 10,
+    "reported_fulltext_success_per_all": 0.2,
+    "content_with_checked_identity": 24
+  },
+  "contract_audit": {
+    "same_evidence_inputs": true,
+    "llm_input_limited_to_claim_and_title": true,
+    "q1_stop_did_not_fetch": true
+  },
+  "website_replay": {
+    "2024.acl-long.172": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "2024.emnlp-main.463": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "2025.naacl-long.23": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "journal.pone.0299976": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "journal.pone.0311493": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "journal.pone.0322104": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "journal.pone.0330694": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "kim24d": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "regol25a": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    },
+    "yang24ae": {
+      "rows": 20,
+      "replayed": true,
+      "new_model_requests": 0
+    }
+  },
+  "final_run_api": {
+    "model_calls": 153,
+    "http_attempts": 153,
+    "known_usd": 0.007562996,
+    "calls_with_cost": 153,
+    "calls_without_live_cost": 0,
+    "simulated_calls": 0,
+    "incomplete_cost": false
+  },
+  "interrupted_run_api": {
+    "model_calls": 19,
+    "http_attempts": 19,
+    "known_usd": 0.000867192,
+    "calls_with_cost": 19,
+    "calls_without_live_cost": 0,
+    "simulated_calls": 0,
+    "incomplete_cost": false
+  },
+  "all_attempts_cost_usd": 0.008430188,
+  "all_model_http_attempts": 172,
+  "final_wall_seconds": 1895.7649999999849,
+  "pdf_parse_seconds_measured": 25.71700000000419,
+  "pdf_parse_plus_batch_phase_sum_seconds": 1921.481999999989,
+  "source_http_observed": {
+    "recorded_events": 226,
+    "sent_true": 225,
+    "http_status_counts": {
+      "no_http_status": 47,
+      "200": 141,
+      "429": 18,
+      "403": 12,
+      "503": 1,
+      "520": 6
+    },
+    "note": "Observed acquisition traces, distinct from paid model HTTP. Per-client traces have bounded buffers; not a server-side billing audit."
+  },
+  "interrupted_wall_seconds": null,
+  "interrupted_time_note": "Killed before final session timing was committed; do not treat raw summary0 as measured wall time",
+  "formal_dataset_model_requests": 0,
+  "formal_metrics": null,
+  "release_validation": {
+    "type": "offline_release_guard_validation_not_paid_model_retest",
+    "live_run_code": "ff388a853ab60ad3de4555187fb8d411f30762a0e2e36bb11fdd22bf7eece12d",
+    "release_code": "e2bd11dfb57346ab25c0f13cddd806cfd322239aa6773922fb83a590dd830b3b",
+    "release_cache_schema": 4,
+    "actual_desktop_download_chars": 87923,
+    "actual_desktop_download_still_fulltext": true,
+    "regression_passed": 822,
+    "skipped": 3,
+    "regression_seconds": 43.53,
+    "live_api_not_rerun": true,
+    "change_after_live_run": "Explicit long subscription-preview guard; retain explicit abstract, never assert full text; old cache schema invalidated"
+  },
+  "fallback_429_audit": {
+    "events_by_host": {
+      "api.semanticscholar.org": 15,
+      "export.arxiv.org": 3
+    },
+    "cases": [
+      {
+        "document_id": "doc_14b69e6caf0af7ee",
+        "pair_id": "pair_0012",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "title_only",
+        "evidence_basis": "篇名",
+        "source": "",
+        "source_identity": "low_score"
+      },
+      {
+        "document_id": "doc_2f017708fdd0942b",
+        "pair_id": "pair_0021",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_2f017708fdd0942b",
+        "pair_id": "pair_0093",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_2f017708fdd0942b",
+        "pair_id": "pair_0099",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "openalex",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_410776768ed1a286",
+        "pair_id": "pair_0004",
+        "429_events": 1,
+        "hosts": [
+          "export.arxiv.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "全文",
+        "source": "arxiv_html",
+        "source_identity": "source_unchecked"
+      },
+      {
+        "document_id": "doc_410776768ed1a286",
+        "pair_id": "pair_0011",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_410776768ed1a286",
+        "pair_id": "pair_0019",
+        "429_events": 1,
+        "hosts": [
+          "export.arxiv.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "全文",
+        "source": "arxiv_html",
+        "source_identity": "source_unchecked"
+      },
+      {
+        "document_id": "doc_4c305c83211e0bb2",
+        "pair_id": "pair_0034",
+        "429_events": 1,
+        "hosts": [
+          "export.arxiv.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "全文",
+        "source": "arxiv_html",
+        "source_identity": "source_unchecked"
+      },
+      {
+        "document_id": "doc_4d9769e0367defbe",
+        "pair_id": "pair_0001",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_4d9769e0367defbe",
+        "pair_id": "pair_0012",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_4d9769e0367defbe",
+        "pair_id": "pair_0079",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "openalex",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_4d9769e0367defbe",
+        "pair_id": "pair_0083",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "openalex",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_4ecdfd0fb24b0ffd",
+        "pair_id": "pair_0002",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "openalex",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_4ecdfd0fb24b0ffd",
+        "pair_id": "pair_0014",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "title_only",
+        "evidence_basis": "篇名",
+        "source": "",
+        "source_identity": "crossref_match"
+      },
+      {
+        "document_id": "doc_4ecdfd0fb24b0ffd",
+        "pair_id": "pair_0113",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "title_only",
+        "evidence_basis": "篇名",
+        "source": "",
+        "source_identity": "crossref_match"
+      },
+      {
+        "document_id": "doc_a4eaccfab1e3c284",
+        "pair_id": "pair_0001",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_a4eaccfab1e3c284",
+        "pair_id": "pair_0033",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "openalex",
+        "source_identity": "linked_to_checked_reference"
+      },
+      {
+        "document_id": "doc_df35868c3364cb77",
+        "pair_id": "pair_0045",
+        "429_events": 1,
+        "hosts": [
+          "api.semanticscholar.org"
+        ],
+        "final_status": "completed",
+        "evidence_basis": "摘要",
+        "source": "Crossref",
+        "source_identity": "linked_to_checked_reference"
+      }
+    ],
+    "missing_title_reasons": {
+      "low_score": 15,
+      "author_mismatch": 1,
+      "lookup_failed": 1
+    },
+    "content_after_429_cases": 15,
+    "checked_content_after_429_cases": 12
+  }
+}
