@@ -18,6 +18,7 @@ from src.claim_scope import apply_scoped_claims
 from src.document_conversion import ConversionError, convert_document
 from src.fulltext_sources import FullTextFetcher, ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
+from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.result_table import (
     build_result_rows, filter_rows, highlight_marker, rows_to_csv_bytes,
 )
@@ -347,12 +348,17 @@ def paper_review_folder():
     return Path("output") / "whole-paper-web" / token
 
 
-def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | None = None):
+def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | None = None,
+                     workers: int = DEFAULT_WORKERS):
     """跑整篇論文的查核。兩條判斷路徑都跑。
 
     ``batch`` 是這一次要跑幾筆（依原配對順序）。整篇一次跑完動輒十幾分鐘，
     先跑少量確認流程正確再跑完，省時間也省錢。沒跑到的部分會在結果頁的
     「無法查核」原因分布裡記成「尚未執行」，按一次續跑就會接著做。
+
+    ``workers`` 是同時處理幾筆。時間幾乎都花在等外部回應（書目、全文、模型），
+    這些等待彼此無關，所以同時跑幾筆就省下幾倍的等待時間。請求間隔與各站的
+    速率限制不變（見 ``src/parallel_review.py``）。
     """
 
     config = {} if simulated else {
@@ -370,6 +376,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
         outcome, _ = run_web_review(
             payload, ("jev-v1", "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
             paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
+            workers=workers,
             progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
         )
     finally:
@@ -611,6 +618,17 @@ with st.container(border=True):
                        "調高筆數後再按一次「開始比對」就會接著做。"
                        "已抓過的全文有快取，續跑不會重抓。")
 
+    # 同時處理幾筆。時間幾乎都在等外部回應（書目、全文、模型各自的往返），
+    # 一筆一筆排隊等於把所有等待相加；實測一篇 69 筆配對的論文要十分鐘。
+    workers = DEFAULT_WORKERS
+    if paper_selected and ready_count > 1:
+        workers = int(st.number_input(
+            "同時處理幾筆", min_value=1, max_value=MAX_WORKERS, value=DEFAULT_WORKERS, step=1,
+            key="paper_workers",
+            help="時間幾乎都在等外部回應，同時處理幾筆就省下幾倍的等待時間。"
+                 "各站的速率限制與模型的請求間隔不變，所以不會因此被限流。"
+                 "填 1 就是一筆一筆跑。"))
+
     request_cap = None
     if paper_selected and ready_count and not st.session_state.use_mock_pipeline:
         suggested = batch * 3 * 3
@@ -637,6 +655,7 @@ with st.container(border=True):
                 try:
                     st.session_state.paper_review = run_paper_review(
                         paper_bundle, st.session_state.use_mock_pipeline, request_cap, batch,
+                        workers,
                     )
                 except (ValueError, OSError) as error:
                     st.session_state.paper_review = None

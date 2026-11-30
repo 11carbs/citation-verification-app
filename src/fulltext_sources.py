@@ -37,8 +37,10 @@ from enum import StrEnum
 import hashlib
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 import time
 from typing import Protocol
 from urllib.parse import quote, urlsplit
@@ -634,21 +636,36 @@ class FullTextCache:
         # 只快取成功的結果：失敗多半是限流或暫時性錯誤，存下來會讓下次永遠失敗
         if not result.ok:
             return
+        # 先寫暫存檔再 os.replace：同時處理多筆配對時，兩篇相同的被引文獻可能
+        # 算出同一把 key 而同時寫入。直接 write_text 會留下寫一半的 JSON，
+        # 之後每次讀都失敗（get 解析不了就當沒快取），等於這把 key 永久失效。
+        temp = None
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            self._path(key).write_text(json.dumps({
-                "key": key,
-                "schema": CACHE_SCHEMA_VERSION,
-                "status": result.status.value,
-                "markdown": result.markdown,
-                "source": result.source,
-                "url": result.url,
-                "converter": result.converter,
-                "note": result.note,
-                "resolved_url": result.resolved_url,
-            }, ensure_ascii=False), encoding="utf-8")
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.folder,
+                                             delete=False) as handle:
+                temp = Path(handle.name)
+                json.dump({
+                    "key": key,
+                    "schema": CACHE_SCHEMA_VERSION,
+                    "status": result.status.value,
+                    "markdown": result.markdown,
+                    "source": result.source,
+                    "url": result.url,
+                    "converter": result.converter,
+                    "note": result.note,
+                    "resolved_url": result.resolved_url,
+                }, handle, ensure_ascii=False)
+            os.replace(temp, self._path(key))
+            temp = None
         except OSError:
             return
+        finally:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 # --------------------------------------------------------------------------

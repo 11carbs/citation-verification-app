@@ -255,3 +255,151 @@ def test_the_fulltext_cache_is_on_by_default_so_a_resumed_run_does_not_refetch(m
     except Exception:
         pass
     assert captured["cache"] is None, "開關關掉時要真的關掉"
+
+
+# --------------------------------------------------------------------------
+# 同時處理多筆：結果必須與逐筆跑完全一樣
+# --------------------------------------------------------------------------
+
+MULTI_TITLES = ("Masked training in language models", "Retrieval augmented generation",
+                "Sparse attention at scale")
+
+
+def multi_citation_bundle():
+    """三個引用標記、三篇不同被引文獻，才看得出並行有沒有漏筆或串位。"""
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 72), "The work used masked training [1].")
+        page.insert_text((72, 96), "Later studies extended it with retrieval [2] and sparse attention [3].")
+        page.insert_text((72, 140), "References")
+        for index, title in enumerate(MULTI_TITLES, 1):
+            page.insert_text((72, 140 + 24 * index),
+                             f'[{index}] A. Writer, "{title}," 2024, doi: 10.5555/fixture-{index}.')
+        data = pdf.tobytes()
+    converted = convert_document(data, "paper.pdf")
+    return json.loads(build_handoff_bundle(converted, extract_whole_paper(converted)).to_json_bytes())
+
+
+def comparable(outcome):
+    """拿掉逐次都會變的欄位（耗時、trace id），只留下判斷內容。"""
+    return sorted(
+        (row["case"]["pair_id"], row["variant"], row["status"], row["label"],
+         (row.get("evidence") or {}).get("basis"), row.get("decision_basis"))
+        for row in outcome["results"]
+    )
+
+
+def test_running_several_at_once_gives_the_same_results_as_one_at_a_time(tmp_path):
+    bundle = multi_citation_bundle()
+    assert len(bundle["ready_pairs"]) == 3
+    one, _ = run_web_review(bundle, ("jev-v1", "llm-direct"), 3, tmp_path / "one", {},
+                            simulated=True, workers=1)
+    many, _ = run_web_review(bundle, ("jev-v1", "llm-direct"), 3, tmp_path / "many", {},
+                             simulated=True, workers=4)
+    assert comparable(many) == comparable(one)
+    assert len(many["results"]) == 6
+
+
+def test_the_output_keeps_the_original_pair_order_when_running_in_parallel(tmp_path):
+    bundle = multi_citation_bundle()
+    outcome, _ = run_web_review(bundle, ("jev-v1",), 3, tmp_path, {}, simulated=True, workers=4)
+    order = [row["case"]["pair_id"] for row in outcome["results"]]
+    assert order == [pair["pair_id"] for pair in bundle["ready_pairs"]]
+
+
+def test_one_worker_does_not_go_through_the_parallel_driver(tmp_path, monkeypatch):
+    """預設值要維持原本的逐筆執行，不可以因為這次改動就默默換掉既有路徑。"""
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("workers=1 不應該走並行路徑")
+
+    monkeypatch.setattr("src.stage_two_web.run_cases_concurrently", refuse)
+    outcome, _ = run_web_review(multi_citation_bundle(), ("jev-v1",), 3, tmp_path, {},
+                                simulated=True, workers=1)
+    assert len(outcome["results"]) == 3
+
+
+def test_more_than_one_worker_actually_goes_through_the_parallel_driver(tmp_path, monkeypatch):
+    """沒有這條，把 ``workers > 1`` 的分支拿掉也不會有任何測試變紅。"""
+    import src.stage_two_web as web
+
+    real = web.run_cases_concurrently
+    seen = []
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["workers"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(web, "run_cases_concurrently", spy)
+    outcome, _ = run_web_review(multi_citation_bundle(), ("jev-v1",), 3, tmp_path, {},
+                                simulated=True, workers=4)
+    assert seen == [4]
+    assert len(outcome["results"]) == 3
+
+
+def test_the_default_is_still_one_at_a_time(tmp_path, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("沒有指定 workers 時不應該走並行路徑")
+
+    monkeypatch.setattr("src.stage_two_web.run_cases_concurrently", refuse)
+    outcome, _ = run_web_review(multi_citation_bundle(), ("jev-v1",), 3, tmp_path, {}, simulated=True)
+    assert len(outcome["results"]) == 3
+
+
+def test_changing_the_worker_count_keeps_the_same_batch_and_its_progress(tmp_path):
+    """同時筆數不可以寫進 manifest：manifest 指紋決定輸出資料夾，寫進去之後
+    只要改一次同時筆數就會變成另一個批次，已經跑完的進度全部作廢。"""
+    bundle = multi_citation_bundle()
+    run_web_review(bundle, ("jev-v1",), 3, tmp_path, {}, simulated=True, workers=4)
+    folders = sorted(path.name for path in tmp_path.iterdir() if path.is_dir())
+    second, _ = run_web_review(bundle, ("jev-v1",), 3, tmp_path, {}, simulated=True, workers=1)
+    assert sorted(path.name for path in tmp_path.iterdir() if path.is_dir()) == folders
+    assert second["summary"]["efficiency"]["resumed"] is True
+
+
+def test_every_worker_shares_the_same_429_cooldown(tmp_path, monkeypatch):
+    """429 的冷卻要跨執行緒共用，否則每條執行緒都得自己先撞一次才知道退讓。
+
+    Crossref／arXiv／Semantic Scholar 走共用的 ScholarRequestSchedule，本來就有
+    共用冷卻；這條鎖住的是其餘站台（OpenAlex、Europe PMC 等）那個 dict。
+    """
+    import src.stage_two_web as web
+
+    cooldown_dicts = []
+    real_client = web.RequestsClient
+
+    def spy_client(*args, **kwargs):
+        cooldown_dicts.append(kwargs.get("cooldowns"))
+        return real_client(*args, **kwargs)
+
+    class OfflineResolver:
+        @classmethod
+        def from_keys(cls, **kwargs):
+            return SimpleNamespace(**kwargs)
+
+    class OfflineProvider:
+        """站在 UploadEvidenceProvider 的位置，完全不連網。"""
+
+        def __init__(self, resolver, upload):
+            pass
+
+        def prepare(self, case):
+            return PreparedReference(TITLE, DOI, "", "parsed_metadata", "", "", "A. Writer", 2024)
+
+        def retrieve(self, case, reference):
+            return SimpleNamespace(basis=EvidenceBasis.TITLE)
+
+    monkeypatch.setattr(web, "RequestsClient", spy_client)
+    monkeypatch.setattr(web, "EvidenceResolver", OfflineResolver)
+    monkeypatch.setattr(web, "UploadEvidenceProvider", OfflineProvider)
+    monkeypatch.setattr(web, "OpenRouterTransport",
+                        lambda *args, **kwargs: SimpleNamespace(pause_reason=""))
+
+    outcome, _ = run_web_review(multi_citation_bundle(), ("jev-v1",), 3, tmp_path,
+                                {"OPENROUTER_API_KEY": "k"}, simulated=False, workers=3)
+
+    assert len(outcome["results"]) == 3
+    assert len(cooldown_dicts) >= 2, "沒有建出多個取證連線"
+    assert all(shared is cooldown_dicts[0] for shared in cooldown_dicts), \
+        "每條執行緒各有一份 429 冷卻紀錄"
+    assert cooldown_dicts[0] == {}

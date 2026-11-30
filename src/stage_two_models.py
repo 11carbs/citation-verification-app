@@ -8,6 +8,7 @@ from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 import json
 import math
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -137,33 +138,51 @@ class OpenRouterTransport:
         self.retry_wait_limit = retry_wait_limit
         self._next_call = 0.0
         self._blocked = ""
+        # 同時處理多筆配對時，請求間隔、剩餘額度與暫停原因都是共用狀態。
+        # 真正的等待（sleep）與送出都在鎖外面，否則並行就被鎖成序列。
+        self._lock = threading.Lock()
 
     @property
     def pause_reason(self) -> str:
-        return self._blocked
+        with self._lock:
+            return self._blocked
+
+    def _reserve(self) -> float | None:
+        """登記這次請求的送出時間並扣掉額度；已暫停或額度用完回 None。
+
+        間隔是先登記再等：這樣就算同時有幾條執行緒要送，彼此的送出時間仍然
+        相隔 ``min_interval``，請求速率不會因為並行而變成好幾倍。
+        """
+        with self._lock:
+            if self._blocked or self.remaining == 0:
+                return None
+            slot = max(time.monotonic(), self._next_call)
+            self._next_call = slot + self.min_interval
+            if self.remaining is not None:
+                self.remaining -= 1
+            return slot
 
     def __call__(self, endpoint: str, body: dict) -> ApiResponse:
-        if self._blocked:
-            raise BudgetExhausted(self._blocked)
-        if self.remaining == 0:
-            raise BudgetExhausted("本次 OpenRouter 請求上限已達，進度已保存。")
         start = time.monotonic()
         attempts: list[dict] = []
         payload: dict = {}
         error = ""
         for attempt in range(self.retries + 1):
-            delay = self._next_call - time.monotonic()
+            slot = self._reserve()
+            if slot is None:
+                if attempt == 0:
+                    with self._lock:
+                        raise BudgetExhausted(self._blocked or "本次 OpenRouter 請求上限已達，進度已保存。")
+                break
             waiting = time.monotonic()
+            delay = slot - waiting
             if delay > 0:
                 time.sleep(delay)
             waited = time.monotonic() - waiting if delay > 0 else 0.0
-            if self.remaining is not None:
-                self.remaining -= 1
             request = Request(endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                               headers={"Content-Type": "application/json"}, method="POST")
             request.add_unredirected_header("Authorization", f"Bearer {self._key}")
             sent_at = time.monotonic()
-            self._next_call = sent_at + self.min_interval
             retry_delay = None
             status = None
             payload = {}
@@ -192,16 +211,18 @@ class OpenRouterTransport:
                 error = "OpenRouter 回應無法解析"
             attempts.append({"http_status": status, "elapsed_seconds": time.monotonic() - sent_at,
                              "wait_seconds": waited, "retry_after_seconds": retry_delay, "error": error})
-            if status in {401, 402}:
-                self._blocked = f"OpenRouter HTTP {status}，批次已暫停。"
-            if retry_delay is not None and retry_delay > self.retry_wait_limit:
-                self._blocked = "服務要求的等待時間超過本次重試預算，批次已暫停。"
-            elif retry_delay is not None:
-                self._next_call = max(self._next_call, time.monotonic() + retry_delay)
-            if status == 429 and (attempt == self.retries or self.remaining == 0) and not self._blocked:
-                self._blocked = "OpenRouter 在本次重試預算內仍回傳 429，批次已保存並暫停。"
-            if (retry_delay is None or retry_delay > self.retry_wait_limit
-                    or attempt == self.retries or self.remaining == 0):
+            with self._lock:
+                if status in {401, 402}:
+                    self._blocked = f"OpenRouter HTTP {status}，批次已暫停。"
+                if retry_delay is not None and retry_delay > self.retry_wait_limit:
+                    self._blocked = "服務要求的等待時間超過本次重試預算，批次已暫停。"
+                elif retry_delay is not None:
+                    self._next_call = max(self._next_call, time.monotonic() + retry_delay)
+                if status == 429 and (attempt == self.retries or self.remaining == 0) and not self._blocked:
+                    self._blocked = "OpenRouter 在本次重試預算內仍回傳 429，批次已保存並暫停。"
+                stop = (retry_delay is None or retry_delay > self.retry_wait_limit
+                        or attempt == self.retries or self.remaining == 0)
+            if stop:
                 break
         usage = payload.get("usage")
         usage = usage if isinstance(usage, dict) else {}

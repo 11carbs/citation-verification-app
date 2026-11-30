@@ -1935,3 +1935,42 @@ def test_pdf_full_text_comes_back_without_running_footers(monkeypatch) -> None:
     assert converter == "pymupdf" and error == ""
     assert "Stomatal closure" in markdown
     assert "0299976" not in markdown
+
+
+def test_cache_write_is_atomic_so_a_half_written_file_never_survives(tmp_path: Path, monkeypatch):
+    """同時處理多筆配對時可能兩條執行緒寫同一把 key。寫一半的 JSON 之後每次都
+    讀失敗，等於這把 key 永久失效，所以一定要先寫暫存檔再換名。"""
+
+    cache = FullTextCache(tmp_path)
+    result = FullTextResult(status=FullTextStatus.GOT_FULL_TEXT, markdown="# 全文", source="arxiv_html",
+                            url="https://example.invalid/a", converter="trafilatura")
+
+    def explode(*args, **kwargs):
+        raise OSError("磁碟寫到一半爆掉")
+
+    monkeypatch.setattr("src.fulltext_sources.json.dump", explode)
+    cache.put("k", result)
+
+    assert cache.get("k") is None
+    assert list(tmp_path.iterdir()) == [], "留下了寫一半的檔案或暫存檔"
+
+    monkeypatch.undo()
+    cache.put("k", result)
+    assert cache.get("k").markdown == "# 全文"
+    assert [path.suffix for path in tmp_path.iterdir()] == [".json"]
+
+
+def test_many_threads_writing_the_same_key_always_leave_a_readable_record(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    cache = FullTextCache(tmp_path)
+    results = [FullTextResult(status=FullTextStatus.GOT_FULL_TEXT, markdown=f"# 全文 {index}" + "x" * 50_000,
+                              source="arxiv_html", url="https://example.invalid/a",
+                              converter="trafilatura") for index in range(16)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda result: cache.put("same-key", result), results))
+
+    stored = cache.get("same-key")
+    assert stored is not None, "併發寫入之後讀不回來"
+    assert stored.markdown in {result.markdown for result in results}
+    assert [path.suffix for path in tmp_path.iterdir()] == [".json"]

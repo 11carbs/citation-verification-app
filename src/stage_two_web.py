@@ -11,6 +11,7 @@ from src.abstract_sources import doi_value
 from src.fulltext_sources import FullTextCache, ManualUpload
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
+from src.parallel_review import run_cases_concurrently
 from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, title_similarity
 from src.reference_metadata import extract_reference_metadata
 from src.source_evidence import EvidenceResolver
@@ -65,8 +66,17 @@ def _matches_front_matter(markdown, reference):
 
 
 def run_web_review(bundle, variants, limit, output_root, config, *, simulated, upload=None,
-                   retry_errors=False, progress=None, request_cap=None, fulltext_cache=True):
-    """Run a local batch from a validated bundle; retain output across page reruns."""
+                   retry_errors=False, progress=None, request_cap=None, fulltext_cache=True,
+                   workers=1):
+    """Run a local batch from a validated bundle; retain output across page reruns.
+
+    ``workers`` 是同時處理幾筆配對。預設 1 等於原本的逐筆序列執行；大於 1 時
+    改走 ``parallel_review``，每條執行緒配自己的取證連線（原因見該模組）。
+
+    ``workers`` 刻意**不**寫進 manifest：manifest 的指紋決定輸出資料夾，寫進去
+    之後只要改一次同時筆數就會變成另一個批次，已經跑完的進度全部作廢。同時
+    筆數只影響跑多快，不影響送給模型的輸入，所以不是批次版本的一部分。
+    """
     if type(limit) is not int or limit < 1:
         raise ValueError("查核筆數必須至少為 1。")
     # Preserve review rows as explicit non-call statuses.
@@ -87,18 +97,31 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
     output.mkdir(parents=True, exist_ok=True)
     if simulated:
         from scripts.stage_two import OfflineProvider, simulated_transport
-        provider = OfflineProvider()
+        shared = OfflineProvider()
+        # OfflineProvider 沒有可變狀態，多條執行緒可以共用同一個。
+        provider_factory = lambda: shared  # noqa: E731
         transport = simulated_transport
     else:
         transport = OpenRouterTransport(config.get("OPENROUTER_API_KEY", ""), max_requests=request_cap)
         # 全文快取預設開著。關掉的話，續跑與重跑會把每一篇被引文獻的全文重新
         # 下載一次——實測每篇取證約 48 秒，整篇論文等於白等十幾分鐘。
         # 只快取成功的結果，失敗不會被存成永久的失敗（見 FullTextCache.put）。
-        provider = UploadEvidenceProvider(EvidenceResolver.from_keys(
-            openalex_key=config.get("OPENALEX_API_KEY"), s2_key=config.get("S2_API_KEY"),
-            cache=FullTextCache() if fulltext_cache else None,
-            http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, request_source="stage-two-local-ui"),
-        ), upload)
+        # 快取物件只記資料夾路徑，寫入是先寫暫存檔再 os.replace，可以共用。
+        cache = FullTextCache() if fulltext_cache else None
+        # 429 的冷卻要跨執行緒共用，否則每條執行緒都要自己先撞一次才知道要退讓。
+        # Crossref、arXiv、Semantic Scholar 走共用的 ScholarRequestSchedule，本來
+        # 就有共用冷卻；這個 dict 管的是其餘站台（OpenAlex、Europe PMC 等）。
+        cooldowns: dict[str, float] = {}
+
+        def provider_factory():
+            # 每條執行緒一個 provider：連線、節流與請求紀錄都不共用，審計欄位
+            # 才不會把別筆配對的 HTTP 請求寫成自己的。
+            return UploadEvidenceProvider(EvidenceResolver.from_keys(
+                openalex_key=config.get("OPENALEX_API_KEY"), s2_key=config.get("S2_API_KEY"),
+                cache=cache,
+                http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, cooldowns=cooldowns,
+                                    request_source="stage-two-local-ui"),
+            ), upload)
     models = StageTwoModels(transport)
     with closing(sqlite3.connect(output / ".run-lock.sqlite3", timeout=0)) as lock:
         try:
@@ -110,16 +133,24 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
         with closing(Checkpoint(output, manifest)) as checkpoint:
             start = time.monotonic()
             saved = checkpoint.saved_steps()
-            runner = StageTwoRunner(checkpoint, provider, models, retry_api_errors=retry_errors)
             reason = ""
             try:
-                for index, item in enumerate(selected, 1):
-                    runner.run_case(item, tuple(variants))
-                    if progress:
-                        progress(index, len(selected))
-                    reason = getattr(transport, "pause_reason", "")
-                    if reason:
-                        break
+                if workers > 1:
+                    reason = run_cases_concurrently(
+                        selected, tuple(variants), checkpoint=checkpoint,
+                        provider_factory=provider_factory, models=models,
+                        retry_errors=retry_errors, workers=workers, progress=progress,
+                    )
+                else:
+                    runner = StageTwoRunner(checkpoint, provider_factory(), models,
+                                            retry_api_errors=retry_errors)
+                    for index, item in enumerate(selected, 1):
+                        runner.run_case(item, tuple(variants))
+                        if progress:
+                            progress(index, len(selected))
+                        reason = getattr(transport, "pause_reason", "")
+                        if reason:
+                            break
             except BudgetExhausted as error:
                 reason = str(error)
             except KeyboardInterrupt:
