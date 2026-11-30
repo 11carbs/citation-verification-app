@@ -368,6 +368,7 @@ def test_the_pairs_that_were_not_run_are_reported_as_not_yet_run(tmp_path, monke
     start_button(app).click().run()
 
     assert not app.exception
+    # 尚未執行是進度，不可以併進「無法查核」那一格，也不在原因分布表裡
+    assert any("尚未執行 2 筆不計入四格" in text for text in texts(app, "info"))
     reasons = [frame.value for frame in app.dataframe if "原因" in str(frame.value)]
-    assert reasons, "無法查核的原因分布表沒有出現"
-    assert "尚未執行" in str(reasons[0])
+    assert not any("尚未執行" in str(frame) for frame in reasons)

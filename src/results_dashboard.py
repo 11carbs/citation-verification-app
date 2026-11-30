@@ -129,9 +129,17 @@ class CategoryCounts:
     minor: int
     major: int
     unverifiable: int
+    not_run: int = 0
+
+    @property
+    def judged(self) -> int:
+        """實際跑過的筆數。百分比要用這個當分母。"""
+        return max(0, self.total - self.not_run)
 
     def share(self, value: int) -> float:
-        return 0.0 if not self.total else round(value * 100 / self.total, 1)
+        # 分母是「已執行」不是「總計」。只跑了 10／69 筆時用總計當分母，
+        # 每一格的百分比都會被稀釋成看不出意義的數字。
+        return 0.0 if not self.judged else round(value * 100 / self.judged, 1)
 
     def as_cards(self) -> list[tuple[str, int, float]]:
         return [
@@ -337,24 +345,29 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
 
 
 def count_categories(outcomes: dict[str, PairOutcome], total_pairs: int) -> CategoryCounts:
-    """四格計數。沒有結果列的配對算「無法查核」，因為它確實沒有判斷。"""
+    """四格計數。
+
+    ⚠️ **「尚未執行」不算「無法查核」。** 還沒跑到是進度，拿不到來源文本是結論，
+    把前者併進後者會讓「只跑了 5／69 筆」的畫面顯示「無法查核 94%」，看起來
+    像系統查不動，其實只是還沒跑。尚未執行另外用 ``not_run`` 報。
+    """
     tally = {category: 0 for category in CATEGORIES}
     for outcome in outcomes.values():
         tally[outcome.category] = tally.get(outcome.category, 0) + 1
-    missing = max(0, total_pairs - len(outcomes))
     return CategoryCounts(total_pairs, tally[SUPPORTED], tally[MINOR], tally[MAJOR],
-                          tally[UNVERIFIABLE] + missing)
+                          tally[UNVERIFIABLE], max(0, total_pairs - len(outcomes)))
 
 
-def unverifiable_reasons(outcomes: dict[str, PairOutcome], total_pairs: int = 0) -> list[tuple[str, int]]:
-    """「無法查核」底下每一種原因各有幾筆，多的排前面。"""
+def unverifiable_reasons(outcomes: dict[str, PairOutcome]) -> list[tuple[str, int]]:
+    """「無法查核」底下每一種原因各有幾筆，多的排前面。
+
+    只列真的跑過而無法查核的；尚未執行不在這裡（見 ``CategoryCounts.not_run``）。
+    這些筆數加起來要等於「無法查核」那一格。
+    """
     tally: dict[str, int] = {}
     for outcome in outcomes.values():
         if outcome.category == UNVERIFIABLE:
             tally[outcome.reason] = tally.get(outcome.reason, 0) + 1
-    missing = max(0, total_pairs - len(outcomes))
-    if missing:
-        tally["尚未執行"] = tally.get("尚未執行", 0) + missing
     return sorted(tally.items(), key=lambda item: (-item[1], item[0]))
 
 

@@ -673,6 +673,10 @@ if _review is not None:
                                file_name=f"{st.session_state.paper_name or 'paper'}-citation-results.csv",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
         category_cards(_counts.as_cards())
+        if _counts.not_run:
+            st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，上面四格的百分比以已執行的筆數為分母。"
+                    f"尚未執行 {_counts.not_run} 筆不計入四格——還沒跑到是進度，不是查不到。"
+                    "調高「本次查核幾筆」再按一次就會接著做。")
         st.caption("⚠️ 自動判斷可能出錯，請再人工確認。「嚴重錯誤」不一定代表作者引用有誤，仍需對照原文。"
                    "「無法查核」表示取不到被引文獻的全文或摘要，不代表文獻不存在，也不代表引用錯誤。")
         for name, definition in CATEGORY_DEFINITIONS:
@@ -683,7 +687,7 @@ if _review is not None:
             st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
                        "也不計入上面五格（五格的分母是送去比對的 "
                        f"{_total} 筆）。")
-        _reasons = unverifiable_reasons(_outcomes, _total)
+        _reasons = unverifiable_reasons(_outcomes)
         if _reasons:
             st.markdown("**無法查核的原因分布**（取不到來源、書目認不出、執行失敗是不同的事，分開記）")
             st.dataframe([{"原因": reason, "筆數": count} for reason, count in _reasons],
