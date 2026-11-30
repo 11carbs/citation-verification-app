@@ -335,12 +335,16 @@ def run_paper_review(bundle, simulated: bool, request_cap=None):
     }
     payload = json.loads(bundle.to_json_bytes())
     bar = st.progress(0.0, text="正在準備比對")
-    outcome, _ = run_web_review(
-        payload, ("jev-v1", "llm-direct"), max(1, len(bundle.ready_pairs)),
-        paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
-        progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
-    )
-    bar.empty()
+    try:
+        outcome, _ = run_web_review(
+            payload, ("jev-v1", "llm-direct"), max(1, len(bundle.ready_pairs)),
+            paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
+            progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
+        )
+    finally:
+        # 出錯時也要把進度條收掉。留著一條停在「正在準備比對」的進度條，
+        # 使用者會以為是卡住而不是失敗，不會去看下面的錯誤訊息。
+        bar.empty()
     return outcome
 
 
