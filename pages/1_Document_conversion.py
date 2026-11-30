@@ -15,6 +15,9 @@ from src.handoff_bundle import (
 )
 from src.whole_paper import extract_whole_paper
 from src.presentation import style_output_dataframe
+from src.results_dashboard import (
+    count_evidence, count_judgments, count_sources, evidence_statuses, source_statuses,
+)
 from src.stage_two_models import VARIANTS
 from src.stage_two_web import checked_replay, run_web_review
 
@@ -47,15 +50,144 @@ def local_api_config():
     return config
 
 
-def review_controls(bundle):
+def summary_cards(items):
+    """Plain summary cards; every value is a count supplied by this page.
+
+    The tones reuse the support-band colours already used by the result table,
+    so one page does not show two different greens for the same meaning.
+    """
+    colors = {
+        "neutral": ("#F2F4F7", "#17243B"),
+        "green": ("#E8F5E9", "#1B5E20"),
+        "amber": ("#FFF3E0", "#A65300"),
+        "red": ("#FDECEC", "#B42318"),
+    }
+    columns = st.columns(len(items))
+    for column, (value, label, tone) in zip(columns, items):
+        background, foreground = colors[tone]
+        with column:
+            st.markdown(
+                f'<div style="background:{background};border-radius:12px;padding:22px 12px;'
+                f'text-align:center;min-height:118px">'
+                f'<div style="font-size:2.5rem;font-weight:700;color:{foreground};line-height:1.2">'
+                f'{int(value)}</div><div style="color:#667085;margin-top:8px">{label}</div></div>',
+                unsafe_allow_html=True,
+            )
+
+
+def interface_example():
+    st.info("介面示範：以下 50／46／4／0 是假設數字，不是目前上傳論文的實測結果。")
+    st.subheader("第一步｜已擷取的參考文獻")
+    summary_cards([(50, "參考文獻總數", "neutral"), (50, "可檢查的被引來源", "neutral")])
+    with st.expander("查看參考文獻清單（示意）"):
+        st.dataframe(pd.DataFrame([
+            {"序號": index, "參考文獻": f"示範文獻 {index}（僅供畫面預覽）"}
+            for index in range(1, 6)
+        ]), hide_index=True, width="stretch")
+    st.subheader("第二步｜來源查找")
+    summary_cards([(50, "待查來源", "neutral"), (50, "已找到來源", "green"),
+                   (0, "查無相符來源", "red"), (0, "待查或未確認", "amber")])
+    st.progress(1.0, text="已查找 50／50 篇被引來源")
+    st.subheader("第三步｜引用內容判斷")
+    summary_cards([(50, "總計", "neutral"), (46, "支持", "green"),
+                   (4, "輕微錯誤（示意）", "amber"), (0, "重大錯誤（示意）", "red")])
+    st.caption("『輕微錯誤／重大錯誤』目前只是你指定的畫面文字；團隊尚須定義判準，"
+               "不能直接把『不確定／不支持』或『查無來源』改名算入。")
+
+
+def actual_source_summary(outcome, bundle, results, *, simulated=False):
+    """第二步分兩層顯示：書目身分查到了沒，以及來源文本拿到了沒。
+
+    這兩件事不能併成一格。書目身分核對通過只代表知道是哪一篇，不代表抓得到
+    可以比對的內容；拿不到內容的那些，後面只會是「無法查核」。
+    """
+    st.subheader("第二步｜來源查找")
+    if simulated:
+        st.warning("離線測試模式：以下數字來自模擬流程，沒有實際查詢書目、也沒有抓取任何來源文本。")
+    statuses = source_statuses(outcome.references, bundle.ready_pairs, results,
+                               review_pairs=bundle.review_pairs)
+    counts = count_sources(statuses)
+    st.markdown("**2a 書目身分**")
+    # 後面六格要加得回第一格，不然使用者自己加一次會發現對不上。
+    summary_cards([(counts.cited, "被引用來源", "neutral"),
+                   (counts.found, "書目已確認", "green"),
+                   (counts.not_found, "查無相符來源", "red"),
+                   (counts.mismatch, "有候選但對不上", "red"),
+                   (counts.conflict, "身分衝突", "red"),
+                   (counts.ambiguous_only, "配對不唯一", "amber"),
+                   (counts.pending, "待查或未確認", "amber")])
+    st.caption(
+        f"「被引用來源」{counts.cited} ＝ 後面六格相加。"
+        f"參考文獻清單共 {counts.total} 篇，其中 {counts.uncited} 篇未被引用，不列入來源查找。"
+        "連線失敗、限流與查詢錯誤列為待查或未確認，不計入『查無相符來源』——"
+        "查不到不等於這篇文獻不存在。"
+    )
+    evidence = evidence_statuses(outcome.references, bundle.ready_pairs, results,
+                                 review_pairs=bundle.review_pairs)
+    found = count_evidence(evidence)
+    st.markdown("**2b 來源文本**")
+    summary_cards([(found.full_text, "取得全文", "green"),
+                   (found.abstract, "取得摘要", "green"),
+                   (found.no_source_text, "無來源文本", "red"),
+                   (found.not_retrieved, "尚未取證", "amber")])
+    st.caption("只有全文與摘要能拿來比對引用內容。『無來源文本』是指書目可能沒問題，"
+               "但抓不到可比對的內容（退回只剩篇名，或取證失敗）。"
+               "⚠️ 這一排是**每篇文獻**的數字，同一篇被引用好幾次時取最強的那一次；"
+               "有幾**筆引用**沒有來源文本可比，看第三步的「無法查核」。")
+    with st.expander("查看每篇來源的查找狀態"):
+        st.dataframe(pd.DataFrame([
+            {"ref ID": ref.ref_id, "篇名": ref.title, "參考文獻": ref.raw_text,
+             "書目身分": statuses[ref.ref_id], "來源文本": evidence[ref.ref_id]}
+            for ref in outcome.references
+        ]), hide_index=True, width="stretch")
+
+
+def actual_judgment_summary(outcome, results, *, simulated=False):
+    methods = list(dict.fromkeys(row.get("variant") for row in results if row.get("variant")))
+    st.subheader("第三步｜引用內容判斷")
+    if not methods:
+        st.caption("尚未產生內容判斷結果。")
+        return
+    if simulated:
+        st.warning("離線測試模式：以下分類來自模擬回應，不是真實判斷結果。")
+    method = st.selectbox("顯示哪一種判斷方法", methods, key="dashboard_method")
+    counts = count_judgments(results, method, len(outcome.pairs))
+    summary_cards([(counts.total, "引用配對總數", "neutral"),
+                   (counts.supported, "支持", "green"),
+                   (counts.uncertain, "不確定", "amber"),
+                   (counts.unsupported, "不支持", "red"),
+                   (counts.unverifiable, "無法查核", "neutral")])
+    st.caption(
+        f"「無法查核」是拿不到可比對的來源文本，屬於系統的結論，不是還沒跑完。"
+        f"另有僅憑篇名判定 {counts.title_only} 筆（不計入上面四種）、"
+        f"書目身分與來源不符 {counts.conflict} 筆、執行失敗 {counts.failed} 筆、"
+        f"尚未執行 {counts.not_run} 筆。"
+        "支持／不確定／不支持是暫定的模型分類，不是『輕微／重大錯誤』的人工標準答案。"
+    )
+    if counts.unknown:
+        st.warning(f"有 {counts.unknown} 筆的狀態不在已知分類內，請看結果表的 status 欄，不要當成已完成。")
+
+
+def review_controls(bundle, paper_outcome):
     st.subheader("查核已配對引用")
     payload = json.loads(bundle.to_json_bytes())
     variants = st.multiselect("判斷方法", VARIANTS, default=["jev-v1", "llm-direct"])
-    limit = st.number_input("本次最多查核幾筆", min_value=1, max_value=15,
-                            value=min(5, max(1, len(bundle.ready_pairs))))
-    st.caption("按配對順序選入已配對項目。待核對列會保留原因。每次手動執行上限 30 次模型 HTTP（含重試）。")
+    st.caption(f"本次依配對順序查核全部 {len(bundle.ready_pairs)} 筆已配對引用。"
+               "待核對列會保留原因；真實 API 會依選取方法與實際呼叫次數產生費用。")
     simulate = st.checkbox("離線測試（模擬結果）", value=True)
     retry = st.checkbox("續跑時重試先前的 API 錯誤", value=False)
+    # 每次查核的筆數上限已拿掉，所以真實模式保留一個可調的請求上限當煞車。
+    # 預設值＝已配對筆數 ×（方法數＋Q1）× 重試次數，也就是一次跑完的概估上限。
+    cap = 0
+    if not simulate:
+        suggested = max(1, len(bundle.ready_pairs)) * (max(1, len(variants)) + 1) * 3
+        # key 一定要給：沒有 key 時 value 一變就是新 widget，使用者填的上限會被
+        # 系統建議值靜默蓋掉，而這是真實模式唯一的費用煞車。
+        cap = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
+                                  min_value=0, value=suggested, step=10,
+                                  key="review_request_cap"))
+        st.caption(f"目前設定會把整篇 {len(bundle.ready_pairs)} 筆已配對引用一次跑完。"
+                   "達到上限會停下並保存進度，可再按續跑。填 0 等於沒有費用上限。")
     manual = None
     with st.expander("手動上傳被引全文"):
         refs = {pair.reference.ref_id: pair.reference.raw_text for pair in bundle.ready_pairs}
@@ -70,9 +202,9 @@ def review_controls(bundle):
         bar = st.progress(0, text="正在準備查核")
         try:
             outcome, csv_data = run_web_review(
-                payload, tuple(variants), int(limit), local_review_folder(),
+                payload, tuple(variants), max(1, len(bundle.ready_pairs)), local_review_folder(),
                 {} if simulate else local_api_config(), simulated=simulate,
-                upload=manual, retry_errors=retry,
+                upload=manual, retry_errors=retry, request_cap=cap or None,
                 progress=lambda completed, total: bar.progress(
                     completed / total, text=f"已處理 {completed}／{total} 筆"
                 ),
@@ -100,6 +232,10 @@ def review_controls(bundle):
     if summary.get("paused_reason"):
         st.warning(summary["paused_reason"])
     st.write(f"已保存 {len(outcome['results'])} 筆方法結果")
+    # 用這份結果自己的 manifest 判斷，不用畫面上的勾選框：顯示的可能是先前跑的或重播的結果。
+    was_simulated = bool((outcome.get("manifest") or {}).get("simulated"))
+    actual_source_summary(paper_outcome, bundle, outcome["results"], simulated=was_simulated)
+    actual_judgment_summary(paper_outcome, outcome["results"], simulated=was_simulated)
     rows = []
     for row in outcome["results"]:
         case = row["case"]
@@ -125,6 +261,9 @@ def review_controls(bundle):
 st.set_page_config(page_title="未獲來源支持引用偵測系統", layout="wide")
 st.title("未獲來源支持引用偵測系統")
 st.caption("上傳 PDF 或 DOCX 論文，自動擷取引用並配對文末參考文獻。")
+if st.toggle("查看新版結果介面示範（假資料）", value=False):
+    interface_example()
+    st.divider()
 uploaded = st.file_uploader(
     "上傳待查核論文（PDF／DOCX，30 MB 以下）",
     type=list(SUPPORTED_EXTENSIONS), max_upload_size=30,
@@ -168,7 +307,7 @@ if result is not None:
     outcome = st.session_state.get("paper_extraction")
     if outcome is not None:
         bundle = st.session_state.get("handoff_bundle")
-        st.subheader("引用配對結果")
+        st.subheader("第一步｜引用擷取與配對")
         cited_sources = len({pair.reference.ref_id for pair in bundle.ready_pairs}) if bundle else 0
         claims = len({pair.claim_id for pair in outcome.pairs})
         st.write(
@@ -176,6 +315,9 @@ if result is not None:
             f"引用與來源的配對 {len(outcome.pairs)} 筆；已配對到 {cited_sources} 篇不同來源。"
         )
         st.caption("『帶引用的陳述』是正文中被程式切出的含引用文字，可能是一句或一段，不代表判斷正確。同一來源多次出現，或同一句引用多篇來源，都會增加配對筆數。")
+        summary_cards([(len(outcome.references), "參考文獻總數", "neutral"),
+                       (cited_sources, "已配對的被引來源", "green"),
+                       (len(bundle.review_pairs) if bundle else 0, "待核對配對", "amber")])
         if bundle is not None:
             st.caption(
                 f"找到唯一 ref、可交第二人查來源：{len(bundle.ready_pairs)} 筆；"
@@ -219,7 +361,7 @@ if result is not None:
                 file_name=result.document_id + "-results.csv", mime="text/csv",
             )
             if outcome.pairs:
-                review_controls(bundle)
+                review_controls(bundle, outcome)
 
     with st.expander("其他下載（團隊串接與資料核對）"):
         st.caption("以下檔案供團隊串接或人工核對；一般查看結果只需使用上方表格與 CSV。")

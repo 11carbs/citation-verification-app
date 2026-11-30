@@ -558,7 +558,8 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     app.toggle[0].set_value(True).run()
     assert stub.events == sequence
     assert len(b_requests) == 1
-    assert "使用 Jev" in app.info[0].value
+    # 按內容找，不要按索引：畫面上還有別的 st.info（例如手動上傳區的提醒）。
+    assert any("使用 Jev" in item.value for item in app.info)
 
 
 # --- 拿不到內容證據就標「無法查核」、不給分數 ---

@@ -23,6 +23,24 @@ REF_LIST = (
 )
 
 
+
+def manual_uploader(app):
+    """按標籤取「被引文獻檔案」那個上傳框。
+
+    畫面上還有一個「上傳論文全文」的上傳框，用索引取會拿錯一個。
+    """
+
+    return next(box for box in app.file_uploader if box.label == "被引文獻檔案")
+
+
+def start_button(app):
+    return next(button for button in app.button if button.label.startswith("開始比對"))
+
+
+def clear_button(app):
+    return next(button for button in app.button if button.label == "清除")
+
+
 def started(reference_text: str = REF_LIST) -> AppTest:
     """開好畫面並貼上參考文獻清單。
 
@@ -39,15 +57,16 @@ def started(reference_text: str = REF_LIST) -> AppTest:
 def test_the_page_offers_a_place_to_upload_a_cited_paper():
     app = started()
 
-    assert len(app.file_uploader) == 1
-    assert app.file_uploader[0].label == "被引文獻檔案"
+    # 畫面上有兩個上傳框：待查核論文全文，以及這裡要驗的被引文獻備援。
+    assert {box.label for box in app.file_uploader} == {"① 上傳論文全文", "被引文獻檔案"}
+    assert manual_uploader(app).allowed_type
 
 
 def test_every_accepted_extension_is_one_the_converter_can_actually_read():
     app = started()
     fetcher = FullTextFetcher()
 
-    for suffix in app.file_uploader[0].allowed_type:
+    for suffix in manual_uploader(app).allowed_type:
         result = fetcher.fetch_upload(f"paper{suffix}", b"")
         # 空檔案當然轉不出東西，但不可以是「不支援的副檔名」——那表示畫面收了
         # 一個轉檔層根本不認得的格式，使用者會一直傳一個必定失敗的檔案
@@ -57,7 +76,7 @@ def test_every_accepted_extension_is_one_the_converter_can_actually_read():
 def test_an_uploaded_file_is_not_used_until_it_is_given_a_ref_number():
     app = started()
 
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
 
     assert not app.exception
     assert app.session_state["manual_upload_plan"] == {}
@@ -68,7 +87,7 @@ def test_an_uploaded_file_is_not_used_until_it_is_given_a_ref_number():
 
 def test_giving_a_ref_number_puts_the_file_into_the_plan():
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
 
     app.number_input[0].set_value(3).run()
 
@@ -83,7 +102,7 @@ def test_giving_a_ref_number_puts_the_file_into_the_plan():
 
 def test_two_files_can_cover_two_different_refs():
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN, PDF]).run()
+    manual_uploader(app).set_value([MARKDOWN, PDF]).run()
 
     app.number_input[0].set_value(3).run()
     app.number_input[1].set_value(7).run()
@@ -96,7 +115,7 @@ def test_two_files_can_cover_two_different_refs():
 
 def test_the_same_ref_number_on_two_files_uses_neither_of_them():
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN, PDF]).run()
+    manual_uploader(app).set_value([MARKDOWN, PDF]).run()
 
     app.number_input[0].set_value(3).run()
     app.number_input[1].set_value(3).run()
@@ -115,9 +134,9 @@ def test_each_ref_number_box_belongs_to_one_file_not_to_a_position():
     """
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN, PDF]).run()
+    manual_uploader(app).set_value([MARKDOWN, PDF]).run()
 
-    file_ids = [item.file_id for item in app.file_uploader[0].value]
+    file_ids = [item.file_id for item in manual_uploader(app).value]
     keys = {box.key for box in app.number_input}
 
     assert len(file_ids) == 2
@@ -126,7 +145,7 @@ def test_each_ref_number_box_belongs_to_one_file_not_to_a_position():
 
 def test_turning_off_the_evidence_layer_warns_that_uploads_will_be_ignored():
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
     app.number_input[0].set_value(3).run()
 
     app.toggle(key="use_evidence_layer").set_value(False).run()
@@ -143,7 +162,7 @@ def test_the_evidence_layer_is_on_by_default():
 def test_the_mock_run_still_works_and_is_untouched_by_the_upload_box():
     app = started()
 
-    app.button[1].click().run()  # 「開始比對」
+    start_button(app).click().run()
 
     assert not app.exception
     assert app.session_state["result_mode"] == "mock"
@@ -159,15 +178,15 @@ def test_clearing_the_form_also_drops_the_uploaded_files():
     """
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
     app.number_input[0].set_value(3).run()
     assert app.session_state["manual_upload_plan"]
 
-    app.button[0].click().run()  # 「清除」
+    clear_button(app).click().run()
 
     assert not app.exception
     assert app.session_state["manual_upload_plan"] == {}
-    assert app.file_uploader[0].value == []
+    assert manual_uploader(app).value == []
     assert len(app.number_input) == 0
 
 
@@ -236,12 +255,12 @@ def test_the_uploaded_file_is_what_jev_actually_judges_against(monkeypatch):
     app.secrets["OPENROUTER_API_KEY"] = "test-placeholder"
     app.run()
     app.toggle[0].set_value(False)            # 關掉 mock，走真的流程
-    app.file_uploader[0].set_value([UPLOADED_PAPER]).run()
+    manual_uploader(app).set_value([UPLOADED_PAPER]).run()
     app.number_input[0].set_value(1).run()
     app.text_area[0].set_value(CLAIM)
     app.text_area[1].set_value(REF)
 
-    app.button[1].click().run()
+    start_button(app).click().run()
 
     assert not app.exception
     [support] = [state for question, state in zip(stub.questions, stub.states)
@@ -277,7 +296,7 @@ def test_without_an_upload_the_same_reference_has_no_full_text_to_judge(monkeypa
     app.text_area[0].set_value(CLAIM)
     app.text_area[1].set_value(REF)
 
-    app.button[1].click().run()
+    start_button(app).click().run()
 
     assert not app.exception
     supports = [state for question, state in zip(stub.questions, stub.states)
@@ -318,12 +337,12 @@ def test_the_results_table_shows_that_this_row_used_an_uploaded_file(monkeypatch
     app.secrets["OPENROUTER_API_KEY"] = "test-placeholder"
     app.run()
     app.toggle[0].set_value(False)
-    app.file_uploader[0].set_value([UPLOADED_PAPER]).run()
+    manual_uploader(app).set_value([UPLOADED_PAPER]).run()
     app.number_input[0].set_value(1).run()
     app.text_area[0].set_value(CLAIM)
     app.text_area[1].set_value(REF)
 
-    app.button[1].click().run()
+    start_button(app).click().run()
 
     assert not app.exception
     [record] = app.dataframe[0].value.to_dict("records")
@@ -355,12 +374,12 @@ def test_a_rejected_upload_says_why_in_the_results_table(monkeypatch):
     app.secrets["OPENROUTER_API_KEY"] = "test-placeholder"
     app.run()
     app.toggle[0].set_value(False)
-    app.file_uploader[0].set_value([paywall]).run()
+    manual_uploader(app).set_value([paywall]).run()
     app.number_input[0].set_value(1).run()
     app.text_area[0].set_value(CLAIM)
     app.text_area[1].set_value(REF)
 
-    app.button[1].click().run()
+    start_button(app).click().run()
 
     assert not app.exception
     [record] = app.dataframe[0].value.to_dict("records")
@@ -393,7 +412,7 @@ def test_changing_the_reference_list_stops_the_old_file_being_used():
     """
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
     app.number_input[0].set_value(3).run()
     assert set(app.session_state["manual_upload_plan"]) == {3}
 
@@ -409,7 +428,7 @@ def test_changing_the_reference_list_stops_the_old_file_being_used():
         assert app.session_state["manual_upload_plan"] == {}
         assert any("書目換了內容" in message.value for message in app.error)
 
-    app.button[1].click().run()
+    start_button(app).click().run()
     assert not app.exception
     assert app.session_state["manual_upload_plan"] == {}
 
@@ -421,7 +440,7 @@ def test_moving_a_file_to_another_ref_number_is_not_treated_as_a_changed_referen
     """
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
     app.number_input[0].set_value(3).run()
 
     app.number_input[0].set_value(7).run()
@@ -434,12 +453,12 @@ def test_re_uploading_the_file_clears_a_rejection():
     """重新上傳是使用者明確表示「這個檔案對應的就是現在這一篇」的逃生門。"""
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
     app.number_input[0].set_value(3).run()
     app.text_area[1].set_value(OTHER_REF_LIST).run()
     assert app.session_state["manual_upload_plan"] == {}
 
-    app.file_uploader[0].set_value([MARKDOWN]).run()   # 新的 file_id，編號歸 0
+    manual_uploader(app).set_value([MARKDOWN]).run()   # 新的 file_id，編號歸 0
     assert app.session_state["manual_upload_plan"] == {}
     app.number_input[0].set_value(3).run()
 
@@ -450,7 +469,7 @@ def test_a_ref_number_that_is_not_in_the_list_is_refused_out_loud():
     """編號打錯時，原本畫面會寫「比對時會使用」，實際上整份檔案不會被用到。"""
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
 
     app.number_input[0].set_value(99).run()
 
@@ -460,7 +479,7 @@ def test_a_ref_number_that_is_not_in_the_list_is_refused_out_loud():
 
 def test_the_file_is_shown_next_to_the_reference_it_will_stand_in_for():
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
 
     app.number_input[0].set_value(7).run()
 
@@ -473,7 +492,7 @@ def test_the_plan_is_not_advertised_while_the_evidence_layer_is_off():
     """開關關掉時不可以又說「不會被使用」又說「比對時會使用」。"""
 
     app = started()
-    app.file_uploader[0].set_value([MARKDOWN]).run()
+    manual_uploader(app).set_value([MARKDOWN]).run()
     app.number_input[0].set_value(3).run()
 
     app.toggle(key="use_evidence_layer").set_value(False).run()
@@ -502,12 +521,12 @@ def test_a_rejected_upload_is_still_explained_when_the_abstract_route_works(monk
     app.secrets["OPENROUTER_API_KEY"] = "test-placeholder"
     app.run()
     app.toggle[0].set_value(False)
-    app.file_uploader[0].set_value([paywall]).run()
+    manual_uploader(app).set_value([paywall]).run()
     app.number_input[0].set_value(1).run()
     app.text_area[0].set_value(CLAIM)
     app.text_area[1].set_value(REF)
 
-    app.button[1].click().run()
+    start_button(app).click().run()
 
     assert not app.exception
     [record] = app.dataframe[0].value.to_dict("records")

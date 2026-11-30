@@ -10,7 +10,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from scripts import stage_two
-from src.document_conversion import convert_document
+from src.document_conversion import convert_document, convert_pasted_paper
 from src.fulltext_sources import FullTextFetcher, FullTextResult, FullTextStatus, ManualUpload
 from src.handoff_bundle import build_handoff_bundle
 from src.schemas import EvidenceBasis
@@ -86,6 +86,19 @@ def test_replay_binds_original_to_saved_result_without_models(tmp_path):
         checked_replay(json.dumps(result).encode(), bundle)
 
 
+def test_website_batch_can_process_more_than_fifteen_pairs(tmp_path):
+    refs = " ".join(f'[{number}]' for number in range(1, 21))
+    bibliography = "\n".join(
+        f'[{number}] A. Writer, "Source title {number}," Journal, 2024.'
+        for number in range(1, 21)
+    )
+    converted = convert_pasted_paper(f"The study cites {refs}.\n\nReferences\n{bibliography}")
+    bundle = json.loads(build_handoff_bundle(converted, extract_whole_paper(converted)).to_json_bytes())
+    assert len(bundle["ready_pairs"]) == 20
+    result, _ = run_web_review(bundle, ("jev-v1",), 20, tmp_path, {}, simulated=True)
+    assert len({row["case"]["pair_id"] for row in result["results"]}) == 20
+
+
 @pytest.mark.parametrize(("supplied_doi", "expected_source"), [(DOI, "manual_upload"), ("10.5555/other", "automatic")])
 @pytest.mark.parametrize("heading", ["", "# ", "## "])
 def test_manual_upload_is_verified_against_the_paired_reference(supplied_doi, expected_source, heading):
@@ -105,3 +118,100 @@ def test_manual_upload_is_verified_against_the_paired_reference(supplied_doi, ex
     assert (evidence.acquisition == "manual_upload") == (expected_source == "manual_upload")
     if expected_source == "automatic":
         assert "未採用" in evidence.note
+
+
+def _texts(app, name):
+    return [element.value for element in getattr(app, name)]
+
+
+def test_offline_dashboard_says_the_counts_are_simulated_and_keeps_unverifiable_apart(monkeypatch, tmp_path):
+    """離線模式的面板一定要寫明是模擬的，否則一排 0 會被當成實測結果。"""
+    monkeypatch.chdir(tmp_path)
+    app = AppTest.from_file(str(PAGE), default_timeout=30).run()
+    app.file_uploader[0].set_value(("paper.pdf", paper_bytes("pdf"), "application/octet-stream")).run()
+    app.button[0].click().run()
+    next(button for button in app.button if button.label == "開始／續跑查核").click().run()
+    assert not app.exception
+    assert any("離線測試模式" in text for text in _texts(app, "warning"))
+    page = "\n".join(_texts(app, "markdown"))
+    assert "無法查核" in page and "無來源文本" in page
+
+
+def test_real_run_offers_an_adjustable_request_ceiling(monkeypatch, tmp_path):
+    """拿掉筆數上限之後，真實模式要留一個可調的請求上限當費用煞車。"""
+    monkeypatch.chdir(tmp_path)
+    app = AppTest.from_file(str(PAGE), default_timeout=30).run()
+    app.file_uploader[0].set_value(("paper.pdf", paper_bytes("pdf"), "application/octet-stream")).run()
+    app.button[0].click().run()
+    offline = next(box for box in app.checkbox if box.label == "離線測試（模擬結果）")
+    offline.uncheck().run()
+    assert not app.exception
+    caps = [field for field in app.number_input if "上限" in field.label]
+    assert caps and caps[0].value >= 1
+
+
+def test_request_cap_reaches_the_transport(monkeypatch, tmp_path):
+    captured = {}
+
+    class Transport:
+        def __init__(self, key, *, max_requests=None):
+            captured["max_requests"] = max_requests
+            self.pause_reason = ""
+
+        def __call__(self, endpoint, body):
+            raise AssertionError("這個測試不應該真的送出請求")
+
+    import src.stage_two_web as web
+
+    monkeypatch.setattr(web, "OpenRouterTransport", Transport)
+    monkeypatch.setattr(web.EvidenceResolver, "from_keys", classmethod(lambda cls, **kwargs: None))
+    bundle = bundle_for("pdf")
+    try:
+        run_web_review(bundle, ("jev-v1",), 1, tmp_path, {"OPENROUTER_API_KEY": "k"},
+                       simulated=False, request_cap=7)
+    except Exception:
+        pass
+    assert captured["max_requests"] == 7
+
+
+def test_page_sends_the_chosen_request_ceiling_to_the_runner(monkeypatch, tmp_path):
+    """真實模式下畫面選的上限要真的送進查核流程，不能只是畫在畫面上。"""
+    monkeypatch.chdir(tmp_path)
+    captured = {}
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs)
+        raise ValueError("停在這裡就好")
+
+    import src.stage_two_web as web
+
+    monkeypatch.setattr(web, "run_web_review", fake_run)
+    app = AppTest.from_file(str(PAGE), default_timeout=30).run()
+    app.file_uploader[0].set_value(("paper.pdf", paper_bytes("pdf"), "application/octet-stream")).run()
+    app.button[0].click().run()
+    next(box for box in app.checkbox if box.label == "離線測試（模擬結果）").uncheck().run()
+    next(field for field in app.number_input if "上限" in field.label).set_value(12).run()
+    next(button for button in app.button if button.label == "開始／續跑查核").click().run()
+    assert not app.exception
+    assert captured.get("request_cap") == 12
+
+
+def test_the_request_ceiling_survives_changing_the_judgment_methods(monkeypatch, tmp_path):
+    """使用者填的上限不可以被系統建議值靜默蓋掉。
+
+    沒有 key 時 Streamlit 會因為 value 改變而把它當成新 widget，使用者刻意調過的
+    上限會跳回建議值，而這是真實模式唯一的費用煞車。
+    """
+    monkeypatch.chdir(tmp_path)
+    app = AppTest.from_file(str(PAGE), default_timeout=30).run()
+    app.file_uploader[0].set_value(("paper.pdf", paper_bytes("pdf"), "application/octet-stream")).run()
+    app.button[0].click().run()
+    next(box for box in app.checkbox if box.label == "離線測試（模擬結果）").uncheck().run()
+    cap = next(field for field in app.number_input if "上限" in field.label)
+    cap.set_value(50).run()
+
+    methods = next(widget for widget in app.multiselect if widget.label == "判斷方法")
+    methods.set_value(["jev-v1"]).run()
+
+    assert not app.exception
+    assert next(field for field in app.number_input if "上限" in field.label).value == 50

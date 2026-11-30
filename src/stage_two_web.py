@@ -65,11 +65,11 @@ def _matches_front_matter(markdown, reference):
 
 
 def run_web_review(bundle, variants, limit, output_root, config, *, simulated, upload=None,
-                   retry_errors=False, progress=None, request_cap=30):
-    """Run a bounded local batch from a validated bundle; retain output across page reruns."""
-    if not 1 <= limit <= 15:
-        raise ValueError("每次網站查核請選 1 至 15 筆。")
-    # Limit ready rows while preserving review rows as explicit non-call statuses.
+                   retry_errors=False, progress=None, request_cap=None):
+    """Run a local batch from a validated bundle; retain output across page reruns."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError("查核筆數必須至少為 1。")
+    # Preserve review rows as explicit non-call statuses.
     items = _from_batch(bundle)
     if not items:
         raise ValueError("沒有可顯示的引用配對。")

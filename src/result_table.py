@@ -1,0 +1,114 @@
+"""結果頁的逐筆表：四欄（判斷結果、引用句、被引文獻、來源證據）。
+
+這一層只負責把查核結果整理成要顯示的列，不做任何判斷。兩件事要守住：
+
+1. **沒有的東西就留空，不補值。** 方法 B 與 Jev 的四選一題型都不回傳 0–1 分數，
+   只有 noul 題型有。欄位填「—」比填一個看起來有憑有據的數字安全。
+2. **「無法查核」一定要帶原因。** 取不到全文、書目認不出、模型呼叫失敗是三件
+   不同的事，在表上不可以只寫「無法查核」就算了。
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from html import escape
+
+from src.results_dashboard import PairOutcome, UNVERIFIABLE
+
+
+COLUMNS = ("判斷結果", "分數", "依據", "原因", "引用句", "引用標記",
+           "被引文獻", "被引文獻篇名", "連結", "來源證據", "pair_id", "ref_id", "status")
+
+
+def evidence_sent(row: dict) -> str:
+    """實際送進判斷模型的證據文字。
+
+    以模型的輸入為準，不是以取證層抓到什麼為準——兩者不一致時，使用者要看到的
+    是模型真的讀過的那一段。
+    """
+    model = row.get("model_result") or {}
+    sent = (model.get("input") or {}).get("evidence")
+    if isinstance(sent, str) and sent.strip():
+        return sent
+    evidence = row.get("evidence") or {}
+    text = evidence.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def _reference_link(case: dict, reference: dict) -> str:
+    for value in (reference.get("url"), case.get("url")):
+        if isinstance(value, str) and value.startswith(("http://", "https://")):
+            return value
+    for value in (reference.get("doi"), case.get("doi")):
+        if isinstance(value, str) and value.strip():
+            return f"https://doi.org/{value.strip().removeprefix('https://doi.org/')}"
+    return ""
+
+
+def build_result_rows(results: list[dict], variant: str,
+                      outcomes: dict[str, PairOutcome]) -> list[dict]:
+    """逐筆表的列，順序照結果列的原順序（＝原配對順序）。"""
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for row in results:
+        if row.get("variant") != variant:
+            continue
+        case = row.get("case") or {}
+        pair_id = case.get("pair_id")
+        if not pair_id or pair_id in seen:
+            continue
+        seen.add(pair_id)
+        outcome = outcomes.get(pair_id)
+        if outcome is None:
+            continue
+        reference = row.get("reference") or {}
+        rows.append({
+            "判斷結果": outcome.category,
+            "分數": "" if outcome.score is None else f"{outcome.score:.2f}",
+            "依據": outcome.basis if outcome.category != UNVERIFIABLE else "",
+            "原因": outcome.reason,
+            "引用句": case.get("claim_text", ""),
+            "引用標記": case.get("citation_marker", ""),
+            "被引文獻": case.get("ref_raw", ""),
+            "被引文獻篇名": reference.get("title") or case.get("title") or "",
+            "連結": _reference_link(case, reference),
+            "來源證據": evidence_sent(row),
+            "pair_id": pair_id,
+            "ref_id": case.get("ref_id", ""),
+            "status": outcome.status,
+        })
+    return rows
+
+
+def filter_rows(rows: list[dict], category: str | None) -> list[dict]:
+    if not category:
+        return rows
+    return [row for row in rows if row["判斷結果"] == category]
+
+
+def rows_to_csv_bytes(rows: list[dict]) -> bytes:
+    """utf-8-sig，Excel 開中文不會變亂碼。"""
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(COLUMNS), extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({name: row.get(name, "") for name in COLUMNS})
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def highlight_marker(text: str, marker: str) -> str:
+    """把引用標記標黃。
+
+    ⚠️ 先 escape 再插標籤。這些文字來自使用者上傳的 PDF／DOCX，而結果頁是用
+    ``unsafe_allow_html`` 畫的；順序反過來就等於讓論文內容直接變成網頁的一部分。
+    """
+
+    safe = escape(text)
+    if not marker:
+        return safe
+    safe_marker = escape(marker)
+    if safe_marker not in safe:
+        return safe
+    tag = f'<mark style="background:#FEF3C7;padding:0 2px;border-radius:3px">{safe_marker}</mark>'
+    return safe.replace(safe_marker, tag)
