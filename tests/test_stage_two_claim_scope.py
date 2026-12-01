@@ -1,4 +1,4 @@
-"""The shared batch intake scopes once, before handoff validation, for both entrypoints."""
+"""Shared batch intake scopes once, with validation before and after transformation."""
 
 from copy import deepcopy
 from dataclasses import asdict
@@ -29,7 +29,7 @@ def multi_bundle():
     return json.loads(build_handoff_bundle(document, extract_whole_paper(document)).to_json_bytes())
 
 
-def test_batch_intake_scopes_before_validating_groups_and_preserves_pair_identity():
+def test_batch_intake_validates_scoped_groups_and_preserves_pair_identity():
     payload = multi_bundle()
     before = deepcopy(payload)
     expected, originals = claim_scope.apply_scoped_claims(payload)
@@ -98,3 +98,61 @@ def test_unscopable_multi_reference_keeps_whole_sentence():
         pair.update(claim_text=text, context=text, citation_marker="[1,2,3,4]",
                     paragraph_char_start=0, paragraph_char_end=len(text))
     assert all(item.case.claim_text == text for item in _from_batch(payload))
+
+
+@pytest.mark.parametrize("corruption, message", [
+    ("end", "字元範圍"),
+    ("group_id", "引用群組"),
+    ("shared_context", "共引配對"),
+])
+def test_invalid_original_is_rejected_before_scoping_can_hide_it(corruption, message, monkeypatch):
+    payload = multi_bundle()
+    # Use the third reference: its clause receives its own ID during scoping.
+    pair = payload["ready_pairs"][2]
+    if corruption == "end":
+        pair["paragraph_char_end"] -= 1
+    elif corruption == "group_id":
+        pair["citation_group_id"] = "wrong-original-group"
+    else:
+        pair["context"] = "Intro. " + pair["context"]
+        pair["paragraph_char_start"] += len("Intro. ")
+        pair["paragraph_char_end"] += len("Intro. ")
+
+    # The existing scoper would normalize away each original validation error.
+    transformed, _ = claim_scope.apply_scoped_claims(payload)
+    assert transformed["ready_pairs"][2]["claim_text"] != pair["claim_text"]
+    calls = []
+
+    def counted(value):
+        calls.append(value)
+        return claim_scope.apply_scoped_claims(value)
+
+    monkeypatch.setattr(stage_two_inputs, "apply_scoped_claims", counted)
+    with pytest.raises(ValueError, match=message):
+        _from_batch(payload)
+    assert calls == [], "原始交接資料未通過驗證時，不得先切句修飾它"
+
+
+@pytest.mark.parametrize("corruption, message", [
+    ("end", "字元範圍"),
+    ("group_id", "引用群組"),
+    ("shared_group", "共引配對"),
+])
+def test_transformed_claims_are_validated_again(corruption, message, monkeypatch):
+    payload = multi_bundle()
+
+    def corrupted_scope(value):
+        transformed, originals = claim_scope.apply_scoped_claims(value)
+        pair = transformed["ready_pairs"][2]
+        if corruption == "end":
+            pair["paragraph_char_end"] -= 1
+        elif corruption == "group_id":
+            pair["citation_group_id"] = "wrong-transformed-group"
+        else:
+            first = transformed["ready_pairs"][0]
+            pair["claim_id"] = pair["citation_group_id"] = first["claim_id"]
+        return transformed, originals
+
+    monkeypatch.setattr(stage_two_inputs, "apply_scoped_claims", corrupted_scope)
+    with pytest.raises(ValueError, match=message):
+        _from_batch(payload)
