@@ -12,6 +12,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from src.abstract_sources import doi_value
+from src.claim_scope import apply_scoped_claims
 from src.reference_metadata import extract_reference_metadata
 from src.schemas import EvidenceBasis
 
@@ -285,6 +286,8 @@ def _handoff_case(pair: dict, document_id: str, bibliography: dict) -> CitationC
 
 
 def _from_batch(payload: dict) -> list[InputCase]:
+    # All whole-paper entrypoints scope once, before validating claim groups and spans.
+    payload, _ = apply_scoped_claims(payload)
     document_id = _required_string(payload, "document_id")
     refs = _array(payload, "references", dict, required=True)
     bibliography = {_required_string(ref, "ref_id"): ref for ref in refs}
