@@ -19,6 +19,7 @@ from src.results_dashboard import (
     count_evidence, count_judgments, count_sources, evidence_statuses, source_statuses,
 )
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
+from src.sticky_default import follow_suggestion
 from src.stage_two_models import VARIANTS
 from src.stage_two_web import checked_replay, run_web_review
 
@@ -184,18 +185,26 @@ def review_controls(bundle, paper_outcome):
         suggested = max(1, len(bundle.ready_pairs)) * (max(1, len(variants)) + 1) * 3
         # key 一定要給：沒有 key 時 value 一變就是新 widget，使用者填的上限會被
         # 系統建議值靜默蓋掉，而這是真實模式唯一的費用煞車。
+        # 但有了 key，value= 只在第一次有效，所以換論文或改判斷方法之後，上限
+        # 要自己跟著新的建議值走，否則會停在舊論文算出來的數字。
+        follow_suggestion(st.session_state, "review_request_cap", suggested)
         cap = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
                                   min_value=0, value=suggested, step=10,
                                   key="review_request_cap"))
         st.caption(f"目前設定會把整篇 {len(bundle.ready_pairs)} 筆已配對引用一次跑完。"
                    "達到上限會停下並保存進度，可再按續跑。填 0 等於沒有費用上限。")
+        if cap and cap < suggested:
+            st.warning(f"上限 {cap} 低於這 {len(bundle.ready_pairs)} 筆的概估需求 {suggested}，"
+                       "會跑到一半停下來。進度會保存，可再按一次續跑。")
     # 同時處理幾筆。時間幾乎都在等外部回應（書目、全文、模型各自的往返），
     # 一筆一筆排隊等於把所有等待相加。速率限制與請求間隔不變。
     workers = int(st.number_input(
         "同時處理幾筆", min_value=1, max_value=MAX_WORKERS, value=DEFAULT_WORKERS, step=1,
         key="review_workers",
-        help="時間幾乎都在等外部回應，同時處理幾筆就省下幾倍的等待時間。"
-             "各站的速率限制與模型的請求間隔不變。填 1 就是一筆一筆跑。"))
+        help="省下的主要是等判斷模型回答的時間（實測約 2.9 倍）。"
+             "取證幾乎壓不下去，它卡在 Crossref 與 arXiv 的站方間隔。"
+             "書目查詢、全文下載、判斷模型三處的請求間隔都是跨執行緒共用的，"
+             "所以請求速率不變。填 1 就是一筆一筆跑。"))
     manual = None
     with st.expander("手動上傳被引全文"):
         refs = {pair.reference.ref_id: pair.reference.raw_text for pair in bundle.ready_pairs}

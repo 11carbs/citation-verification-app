@@ -7,10 +7,14 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
+import threading
 from zipfile import ZipFile
 
 SUPPORTED_EXTENSIONS = ("pdf", "docx")
 MAX_BYTES = 30 * 1024 * 1024
+# PyMuPDF 不是 thread-safe（官方文件 recipes-multiprocessing）。整個行程只准
+# 一條執行緒同時用它，所以這把鎖是模組層級的，不是每次轉檔各一把。
+_PYMUPDF_LOCK = threading.Lock()
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _PDF_LINE_HYPHEN = re.compile(
     r"(?P<left>[A-Za-zÀ-ÖØ-öø-ÿ0-9]{1,30})-[ \t]*\n[ \t]*"
@@ -259,7 +263,15 @@ def convert_document(data: bytes, filename: str) -> ConvertedDocument:
         if extension == "pdf":
             import pymupdf
             converter = "pymupdf-text-blocks-v2"
-            with pymupdf.open(stream=data, filetype="pdf") as document:
+            # PyMuPDF 官方文件明寫不支援多執行緒：「PyMuPDF does not support running
+            # on multiple threads - doing so may cause incorrect behaviour or even
+            # crash Python itself.」（recipes-multiprocessing，2026-12-01 查）
+            # 「crash」還算好的，另一種是**默默轉出錯誤或缺漏的文字**——那份文字
+            # 會直接當成證據送去判斷，狀態寫成 completed、沒有任何錯誤訊息，等於
+            # 產生一筆看起來正常但來源文本是錯的判斷。
+            # 同時查核多筆時（src/parallel_review.py）最多 8 條執行緒會進到這裡，
+            # 所以整段轉檔序列化。代價很小：十篇真實 PDF 實測共 10 秒。
+            with _PYMUPDF_LOCK, pymupdf.open(stream=data, filetype="pdf") as document:
                 if document.needs_pass:
                     raise ConversionError("ENCRYPTED_PDF", "PDF 需要密碼，請上傳可讀取版本。")
                 for page_number, page in enumerate(document, 1):

@@ -410,3 +410,54 @@ def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch
     page = "\n".join(texts(app, "markdown"))
     assert "原句：" in page
     assert any("一句引多篇" in text for text in texts(app, "caption"))
+
+
+def cap_paper_bytes(claims=8):
+    """共用的 paper_bytes 參考文獻標題固定在 y=160，引用句超過 4 句就會疊上去。
+    這兩條測試需要「配對筆數大於預設的 5」才看得出上限有沒有跟著走。"""
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        for index in range(claims):
+            page.insert_text((72, 72 + index * 20), f"The work used masked training [{index + 1}].")
+        page.insert_text((72, 90 + claims * 20), "References")
+        for index in range(claims):
+            page.insert_text((72, 114 + claims * 20 + index * 20),
+                             f'[{index + 1}] A. Writer, "{TITLE} {index + 1}," 2024, doi: {DOI}.')
+        return pdf.tobytes()
+
+
+def opened_with_many_pairs(tmp_path, monkeypatch, claims=8):
+    app = opened(tmp_path, monkeypatch)
+    paper_uploader(app).set_value(("paper.pdf", cap_paper_bytes(claims), "application/pdf")).run()
+    assert not app.exception
+    app.toggle(key="use_mock_pipeline").set_value(False).run()
+    return app, int(app.number_input(key="paper_batch_size").max)
+
+
+def test_raising_the_batch_size_also_raises_the_request_cap(monkeypatch, tmp_path):
+    """使用者把查核筆數調大，請求上限要跟著走。
+
+    上限的 widget 有 key，所以 ``value=`` 只在第一次有效。不自己跟上的話，
+    把筆數從 5 調到 20 之後上限還停在 45，跑到第十幾筆就被自己的費用煞車
+    擋下來，而畫面只會說「請求上限已達」，看不出是筆數沒帶上去。
+    """
+    app, ready = opened_with_many_pairs(tmp_path, monkeypatch)
+    assert ready > 5, f"測資只配出 {ready} 筆，看不出上限有沒有跟著筆數走"
+
+    assert app.number_input(key="paper_batch_size").value == 5
+    assert app.number_input(key="paper_request_cap").value == 5 * 3 * 3
+
+    app.number_input(key="paper_batch_size").set_value(ready).run()
+    assert app.number_input(key="paper_request_cap").value == ready * 3 * 3
+    assert not [warning for warning in app.warning if "低於" in warning.value]
+
+
+def test_a_cap_the_user_typed_survives_a_batch_change_but_is_flagged(monkeypatch, tmp_path):
+    app, ready = opened_with_many_pairs(tmp_path, monkeypatch)
+    assert ready > 5
+
+    app.number_input(key="paper_request_cap").set_value(30).run()
+    app.number_input(key="paper_batch_size").set_value(ready).run()
+
+    assert app.number_input(key="paper_request_cap").value == 30, "蓋掉了使用者自己填的上限"
+    assert any("低於" in warning.value for warning in app.warning), "沒有提醒上限太低"
