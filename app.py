@@ -14,7 +14,6 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from dataclasses import dataclass
 
 from src.citation_parser import CitationParseError
-from src.claim_scope import apply_scoped_claims
 from src.document_conversion import ConversionError, convert_document
 from src.fulltext_sources import FullTextFetcher, ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
@@ -365,13 +364,8 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
     config = {} if simulated else {
         name: read_api_key(name) for name in ("OPENROUTER_API_KEY", "OPENALEX_API_KEY", "S2_API_KEY")
     }
-    # 一句引多篇時，把每一筆要負責的子句切出來再送去判斷。整句送的話，
-    # 只講到半句的那幾篇必然被判成不支持（10 篇測試論文有 66% 的配對是這種句子）。
-    payload, originals = apply_scoped_claims(json.loads(bundle.to_json_bytes()))
-    st.session_state.paper_original_claims = originals
-    if originals:
-        st.caption(f"{len(originals)} 筆引用來自「一句引多篇」的句子，"
-                   "已改成只比對該筆負責的子句；逐筆表會同時顯示原句。")
+    # 切句統一由 _from_batch 處理；介面只保留原始交接資料供顯示與 CSV 核對。
+    payload = json.loads(bundle.to_json_bytes())
     bar = st.progress(0.0, text="正在準備比對")
     try:
         outcome, _ = run_web_review(
@@ -384,6 +378,17 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
         # 出錯時也要把進度條收掉。留著一條停在「正在準備比對」的進度條，
         # 使用者會以為是卡住而不是失敗，不會去看下面的錯誤訊息。
         bar.empty()
+    original_claims = {pair["pair_id"]: pair["claim_text"] for pair in payload["ready_pairs"]}
+    originals = {
+        case["pair_id"]: original_claims[case["pair_id"]]
+        for case in outcome["cases"]
+        if case["pair_id"] in original_claims
+        and case["claim_text"] != original_claims[case["pair_id"]]
+    }
+    st.session_state.paper_original_claims = originals
+    if originals:
+        st.caption(f"{len(originals)} 筆引用來自「一句引多篇」的句子，"
+                   "已改成只比對該筆負責的子句；逐筆表會同時顯示原句。")
     return outcome
 
 

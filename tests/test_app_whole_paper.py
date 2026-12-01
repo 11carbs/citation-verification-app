@@ -4,7 +4,8 @@
 test_result_table.py。
 """
 
-from io import BytesIO
+from io import BytesIO, StringIO
+import csv
 from pathlib import Path
 
 from docx import Document
@@ -402,6 +403,22 @@ def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monke
 
 def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch):
     """切點可能切錯，原句一定要並陳，人工才查得出來。"""
+    from src import claim_scope, result_table, stage_two_inputs
+
+    scope_calls, downloads = [], []
+    original_csv = result_table.rows_to_csv_bytes
+
+    def scoped(payload):
+        scope_calls.append(payload)
+        return claim_scope.apply_scoped_claims(payload)
+
+    def capture_csv(rows):
+        data = original_csv(rows)
+        downloads.append(data)
+        return data
+
+    monkeypatch.setattr(stage_two_inputs, "apply_scoped_claims", scoped)
+    monkeypatch.setattr(result_table, "rows_to_csv_bytes", capture_csv)
     app = opened(tmp_path, monkeypatch)
     paper_uploader(app).set_value(("multi.pdf", multi_citation_pdf(), "application/pdf")).run()
     start_button(app).click().run()
@@ -410,6 +427,12 @@ def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch
     page = "\n".join(texts(app, "markdown"))
     assert "原句：" in page
     assert any("一句引多篇" in text for text in texts(app, "caption"))
+    assert len(scope_calls) == 1, "主畫面不能再切一次，也不能略過共用入口"
+    originals = app.session_state["paper_original_claims"]
+    assert all(pair["claim_text"] == originals[pair["pair_id"]] for pair in scope_calls[0]["ready_pairs"])
+    rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
+    assert rows and all(row["原句"] == originals[row["pair_id"]] for row in rows)
+    assert all(row["引用句"] != row["原句"] for row in rows)
 
 
 def cap_paper_bytes(claims=8):

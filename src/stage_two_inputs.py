@@ -12,6 +12,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from src.abstract_sources import doi_value
+from src.claim_scope import apply_scoped_claims
 from src.reference_metadata import extract_reference_metadata
 from src.schemas import EvidenceBasis
 
@@ -284,7 +285,7 @@ def _handoff_case(pair: dict, document_id: str, bibliography: dict) -> CitationC
     )
 
 
-def _from_batch(payload: dict) -> list[InputCase]:
+def _validated_batch_cases(payload: dict) -> list[InputCase]:
     document_id = _required_string(payload, "document_id")
     refs = _array(payload, "references", dict, required=True)
     bibliography = {_required_string(ref, "ref_id"): ref for ref in refs}
@@ -302,6 +303,13 @@ def _from_batch(payload: dict) -> list[InputCase]:
                 raise ValueError("共引配對的原句、上下文或區塊不一致。")
             cases.append(InputCase(case))
     return cases
+
+
+def _from_batch(payload: dict) -> list[InputCase]:
+    # Scoping rewrites spans and group IDs, so it must not repair malformed input.
+    _validated_batch_cases(payload)
+    payload, _ = apply_scoped_claims(payload)
+    return _validated_batch_cases(payload)
 
 
 def _from_frozen(payload: dict, *, pinned: bool) -> list[InputCase]:
