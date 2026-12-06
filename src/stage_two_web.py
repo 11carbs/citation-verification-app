@@ -122,6 +122,8 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
                 http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, cooldowns=cooldowns,
                                     request_source="stage-two-local-ui"),
             ), upload)
+    if tuple(variants) == ("llm-direct",):
+        provider_factory = lambda: None
     models = StageTwoModels(transport)
     with closing(sqlite3.connect(output / ".run-lock.sqlite3", timeout=0)) as lock:
         try:

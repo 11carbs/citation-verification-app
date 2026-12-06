@@ -15,6 +15,8 @@ import sqlite3
 import threading
 import time
 
+from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
+from src.stage_two_evidence import _identifier_conflicts
 from src.schemas import EvidenceBasis
 from src.stage_two_inputs import (
     CONFLICT_STATUSES, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_TITLE_CHARS, SNAPSHOT_VERSION, EvidenceSnapshot, InputCase,
@@ -183,7 +185,10 @@ class StageTwoRunner:
 
     def run_case(self, item: InputCase, variants: tuple[str, ...]) -> None:
         case = item.case
-        if self._hold_if_conflicted(item, variants):
+        if "llm-direct" in variants:
+            self._run_direct(item)
+        variants = tuple(variant for variant in variants if variant != "llm-direct")
+        if not variants or self._hold_if_conflicted(item, variants):
             return
         pending = []
         for variant in variants:
@@ -224,9 +229,34 @@ class StageTwoRunner:
             self._run_jev(item, reference, jev_variants)
             if self._hold_if_conflicted(item, variants):
                 return
-        if "llm-direct" in pending:
-            result = self._call(self.models.llm, case.claim_text, reference.title)
-            self._record(item, "llm-direct", reference, model_result=result)
+
+    def _run_direct(self, item: InputCase) -> None:
+        case = item.case
+        variant = "llm-direct"
+        if item.reference and item.reference.identity_state == "conflict":
+            self._record(item, variant, item.reference, status="identity_conflict",
+                         error=item.reference.note or "被引文獻書目身分衝突")
+            return
+        cached = self.checkpoint.read(case.key, variant)
+        if cached is not None and not (self.retry_api_errors and cached["status"] == "api_error"):
+            return
+        if case.match_status != "matched":
+            self._record(item, variant, status="review_required", error=case.error_message)
+            return
+        metadata = extract_reference_metadata(case.ref_raw)
+        if _identifier_conflicts(metadata, ReferenceMetadata(title=case.title, doi=case.doi)):
+            self._record(item, variant, status="identity_conflict", error="配對書目與原書目的識別資料衝突")
+            return
+        title = (case.title.strip() or metadata.title.strip())
+        reference = PreparedReference(title, identity_status="parsed_metadata", title_source="bibliography")
+        if not title:
+            self._record(item, variant, reference, status="missing_title", error="原書目缺少可用篇名")
+            return
+        if len(case.claim_text) > MAX_CLAIM_CHARS or len(title) > MAX_TITLE_CHARS:
+            self._record(item, variant, reference, status="input_limit", error="引用句或篇名超過字數上限")
+            return
+        result = self._call(self.models.llm, case.claim_text, title)
+        self._record(item, variant, reference, model_result=result)
 
     def _hold_if_conflicted(self, item: InputCase, variants: tuple[str, ...]) -> bool:
         key = item.case.key
@@ -240,7 +270,8 @@ class StageTwoRunner:
         if problem is None:
             return False
         # Include prior variants even if the continuation was originally requested for a subset.
-        affected = tuple(variant for variant in VARIANTS if variant in variants or self.checkpoint.read(key, variant))
+        affected = tuple(variant for variant in VARIANTS if variant != "llm-direct"
+                         and (variant in variants or self.checkpoint.read(key, variant)))
         details = {**asdict(reference), "identity_state": reference.identity_state,
                    "source_identity": reference.source_identity} if reference else {}
         self.checkpoint.hold_predictions(item, affected, details,

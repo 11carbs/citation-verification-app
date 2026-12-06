@@ -87,17 +87,17 @@ def test_all_variants_use_one_q1_and_one_frozen_evidence_and_b_receives_only_tit
     checkpoint = Checkpoint(tmp_path, manifest(inputs))
     runner = StageTwoRunner(checkpoint, RecordingProvider(events), StageTwoModels(transport))
     runner.run_case(inputs[0], VARIANTS)
-    assert events == ["prepare", "title_relevance", "retrieve", *["citation_support"] * 3, "llm"]
+    assert events == ["llm", "prepare", "title_relevance", "retrieve", *["citation_support"] * 3]
     q2 = [checkpoint.read(CASE.key, name) for name in VARIANTS[:3]]
     assert len({row["evidence_id"] for row in q2}) == 1
     assert all(row["model_result"]["input"]["claim"] == CASE.claim_text for row in q2)
     assert [row["model_result"]["native_label"] for row in q2] == ["不確定", "insufficient_evidence",
                                                                   "insufficient_evidence"]
     assert "score" not in q2[1]["model_result"]
-    assert transport.calls[2]["questions"]["citation_support"]["criteria"] == transport.calls[3]["questions"][
+    assert transport.calls[3]["questions"]["citation_support"]["criteria"] == transport.calls[4]["questions"][
         "citation_support"
     ]["criteria"]
-    call = transport.calls[-1]
+    call = transport.calls[0]
     assert json.loads(call["messages"][1]["content"]) == {"claim": CASE.claim_text, "title": REFERENCE.title}
     assert call["plugins"] == [{"id": "web", "enabled": False}]
     assert "tools" not in call
@@ -113,7 +113,7 @@ def test_q1_rejection_skips_content_and_q2_but_method_b_remains_independent(tmp_
         checkpoint, RecordingProvider(events), StageTwoModels(RecordingTransport(events, unrelated=True)),
     )
     runner.run_case(inputs[0], VARIANTS)
-    assert events == ["prepare", "title_relevance", "llm"]
+    assert events == ["llm", "prepare", "title_relevance"]
     assert all(checkpoint.read(CASE.key, name)["status"] == "q1_stopped" for name in VARIANTS[:3])
     assert checkpoint.read(CASE.key, VARIANTS[0])["label"] == "unsupported"
     assert checkpoint.read(CASE.key, VARIANTS[0])["model_result"] is None
@@ -131,7 +131,7 @@ def test_title_only_is_shared_separately_and_has_no_content_evidence_id(tmp_path
     assert events.count("citation_support") == 1
     assert all(r["status"] == "title_only" and not r["evidence_id"] for r in records)
     assert all(r["model_result"]["prompt_version"] == "jev-title-fallback-v1" for r in records)
-    assert [c["step"] for c in checkpoint.calls()] == ["q1", "title_fallback", "llm-direct"]
+    assert [c["step"] for c in checkpoint.calls()] == ["llm-direct", "q1", "title_fallback"]
     checkpoint.close()
 
 
@@ -161,7 +161,7 @@ def test_resume_after_interruption_and_keep_pair_ids_scoped_to_document(tmp_path
 
 @pytest.mark.parametrize("review", [False, True])
 def test_missing_title_and_review_rows_make_no_network_calls(tmp_path, review):
-    case = replace(CASE, match_status="ambiguous", error_message="needs review") if review else CASE
+    case = replace(CASE, match_status="ambiguous", error_message="needs review") if review else replace(CASE, ref_raw="[1]")
     inputs, events = [InputCase(case)], []
     checkpoint = Checkpoint(tmp_path, manifest(inputs))
     runner = StageTwoRunner(checkpoint, RecordingProvider(events, reference=PreparedReference("")),
