@@ -703,10 +703,9 @@ if _review is not None:
                            help="方法 A（jev-*）比對取回來的全文或摘要；"
                                 "方法 B（llm-direct）目前只拿到引用句與篇名。") \
             if len(_methods) > 1 else (_methods[0] if _methods else "")
-        if _method == "llm-direct":
-            st.warning("方法 B 目前只拿到引用句與被引文獻的篇名，沒有來源文本，"
-                       "所以每一筆都會是「無法查核」。這**不代表方法 B 沒查到問題**，"
-                       "而是它還沒接上取證層，兩種方法現在還不能直接比較。")
+        _direct = _method == "llm-direct"
+        if _direct:
+            st.caption("方法 B 依引用句與被引文獻篇名直接判斷。三種分類反映模型的判斷結果。")
         # 只算真的送去比對的配對。查核流程會把配對不唯一的引用也一起送進去，
         # 不濾掉的話它們會被算進分母以外的類別，百分比會超過 100%。
         _ready_ids = {pair.pair_id for pair in _bundle.ready_pairs}
@@ -720,17 +719,21 @@ if _review is not None:
             st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary",
                                file_name=f"{st.session_state.paper_name or 'paper'}-citation-results.csv",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
-        category_cards(_counts.as_cards())
+        _categories = ("支持", "不確定", "不支持", UNVERIFIABLE) if _direct else CATEGORIES
+        _cards = [(name, value, share) for name, (_, value, share) in
+                  zip(("總計", *_categories), _counts.as_cards())]
+        category_cards(_cards)
         if _counts.not_run:
             st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，上面四格的百分比以已執行的筆數為分母。"
                     f"尚未執行 {_counts.not_run} 筆不計入四格——還沒跑到是進度，不是查不到。"
                     "調高「本次查核幾筆」再按一次就會接著做。")
-        st.caption("⚠️ 自動判斷可能出錯，請再人工確認。「嚴重錯誤」不一定代表作者引用有誤，仍需對照原文。"
-                   "「無法查核」表示取不到被引文獻的全文或摘要，不代表文獻不存在，也不代表引用錯誤。")
-        for name, definition in CATEGORY_DEFINITIONS:
-            st.markdown(f"**{name}：** {definition}")
-        st.caption("四個類別的名稱與定義是暫定稿，判準與分數門檻尚未定案【組內定】。"
-                   "目前「輕微錯誤」對應模型的 uncertain、「嚴重錯誤」對應 unsupported。")
+        if not _direct:
+            st.caption("⚠️ 自動判斷可能出錯，請再人工確認。「嚴重錯誤」不一定代表作者引用有誤，仍需對照原文。"
+                       "「無法查核」表示取不到被引文獻的全文或摘要，不代表文獻不存在，也不代表引用錯誤。")
+            for name, definition in CATEGORY_DEFINITIONS:
+                st.markdown(f"**{name}：** {definition}")
+            st.caption("四個類別的名稱與定義是暫定稿，判準與分數門檻尚未定案【組內定】。"
+                       "目前「輕微錯誤」對應模型的 uncertain、「嚴重錯誤」對應 unsupported。")
         if _review_pairs:
             st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
                        "也不計入上面五格（五格的分母是送去比對的 "
@@ -744,9 +747,9 @@ if _review is not None:
     with st.container(border=True):
         st.subheader("引用比對結果")
         _labels = [f"全部 {_counts.total}"] + [
-            f"{name} {value}" for name, value, _ in _counts.as_cards()[1:]
+            f"{name} {value}" for name, value, _ in _cards[1:]
         ]
-        for tab, category in zip(st.tabs(_labels), [None, *CATEGORIES]):
+        for tab, category in zip(st.tabs(_labels), [None, *_categories]):
             with tab:
                 result_table(filter_rows(_rows, category))
 

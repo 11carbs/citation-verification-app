@@ -153,12 +153,19 @@ def actual_judgment_summary(outcome, results, *, simulated=False):
     if simulated:
         st.warning("離線測試模式：以下分類來自模擬回應，不是真實判斷結果。")
     method = st.selectbox("顯示哪一種判斷方法", methods, key="dashboard_method")
-    counts = count_judgments(results, method, len(outcome.pairs))
+    direct = method == "llm-direct"
+    if direct:
+        ready = {pair.pair_id for pair in outcome.pairs if pair.reference is not None}
+        results = [row for row in results if (row.get("case") or {}).get("pair_id") in ready]
+    counts = count_judgments(results, method, len(ready) if direct else len(outcome.pairs), simulated=simulated)
     summary_cards([(counts.total, "引用配對總數", "neutral"),
                    (counts.supported, "支持", "green"),
                    (counts.uncertain, "不確定", "amber"),
                    (counts.unsupported, "不支持", "red"),
                    (counts.unverifiable, "無法查核", "neutral")])
+    if direct:
+        st.caption(f"方法 B 使用引用句和篇名。尚未執行 {counts.not_run} 筆。")
+        return
     st.caption(
         f"「無法查核」是拿不到可比對的來源文本，屬於系統的結論，不是還沒跑完。"
         f"另有僅憑篇名判定 {counts.title_only} 筆（不計入上面四種）、"
@@ -253,12 +260,13 @@ def review_controls(bundle, paper_outcome):
     was_simulated = bool((outcome.get("manifest") or {}).get("simulated"))
     actual_source_summary(paper_outcome, bundle, outcome["results"], simulated=was_simulated)
     actual_judgment_summary(paper_outcome, outcome["results"], simulated=was_simulated)
+    originals = {p["pair_id"]: p["claim_text"] for p in payload["ready_pairs"]}
     rows = []
     for row in outcome["results"]:
         case = row["case"]
         ref, evidence, result = (row.get(field) or {} for field in ("reference", "evidence", "model_result"))
         rows.append({
-            "配對": case["pair_id"], "原始引用句": case["claim_text"], "對應參考文獻": case["ref_raw"],
+            "配對": case["pair_id"], "原始引用句": originals.get(case["pair_id"], case["claim_text"]), "判斷用引用句": case["claim_text"], "對應參考文獻": case["ref_raw"],
             "篇名": ref.get("title"), "身分狀態": ref.get("identity_state"), "方法": row["variant"],
             "分類": result.get("native_label") or row.get("label"), "共同比較分類": row.get("label"),
             "分數": result.get("score"), "證據種類": row.get("decision_basis"),

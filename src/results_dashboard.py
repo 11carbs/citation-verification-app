@@ -321,6 +321,15 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
         model = row.get("model_result") or {}
         score = model.get("score")
         scheme = model.get("classification_scheme") or ""
+        if variant == "llm-direct":
+            labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持"}
+            if status == "completed" and basis == EvidenceBasis.TITLE.value and label in labels:
+                outcomes[pair_id] = PairOutcome(pair_id, labels[label], label, None, scheme, basis, "", status)
+            else:
+                reason = (_STATUS_REASONS.get(status, REASON_UNKNOWN) if status != "completed"
+                          else "直接判斷的分類或輸入依據不符")
+                outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, "", None, scheme, basis, reason, status)
+            continue
         if status == "completed" and basis in _EVIDENCE and label in _LABELS:
             # 真實查核還要再問一次：這份證據的身分核對過了嗎。沒核對過就等於
             # 「可能是別篇論文的文本」，拿它說「嚴重錯誤」等於把『配到錯的論文』
@@ -354,7 +363,8 @@ def count_categories(outcomes: dict[str, PairOutcome], total_pairs: int) -> Cate
     tally = {category: 0 for category in CATEGORIES}
     for outcome in outcomes.values():
         tally[outcome.category] = tally.get(outcome.category, 0) + 1
-    return CategoryCounts(total_pairs, tally[SUPPORTED], tally[MINOR], tally[MAJOR],
+    return CategoryCounts(total_pairs, tally[SUPPORTED] + tally.get("支持", 0),
+                          tally[MINOR] + tally.get("不確定", 0), tally[MAJOR] + tally.get("不支持", 0),
                           tally[UNVERIFIABLE], max(0, total_pairs - len(outcomes)))
 
 
@@ -384,7 +394,8 @@ def count_judgments(results: list[dict], variant: str, total_pairs: int,
         if outcome.judged:
             continue
         tally[outcome.reason] = tally.get(outcome.reason, 0) + 1
-    no_text = (tally.get(REASON_NO_SOURCE_TEXT, 0) + tally.get(_STATUS_REASONS["retrieval_error"], 0))
+    no_text = (sum(tally.values()) if variant == "llm-direct" else
+               tally.get(REASON_NO_SOURCE_TEXT, 0) + tally.get(_STATUS_REASONS["retrieval_error"], 0))
     title_only = (tally.get(REASON_TITLE_ONLY_DECISION, 0)
                   + tally.get(_STATUS_REASONS["q1_stopped"], 0))
     conflict = (tally.get(_STATUS_REASONS["identity_conflict"], 0)

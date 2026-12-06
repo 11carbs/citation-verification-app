@@ -225,18 +225,15 @@ def test_references_found_but_nothing_paired_says_so_instead_of_blaming_the_file
     assert not any("未擷取到參考文獻" in text for text in warnings)
 
 
-def test_method_b_is_labelled_as_not_having_source_text_yet(tmp_path, monkeypatch):
-    """方法 B 只拿到引用句與篇名，必然 100% 無法查核。
-
-    並列成 radio 的兩個選項，很容易被讀成「方法 B 沒查到問題」。
-    """
+def test_method_b_displays_its_title_based_classification(tmp_path, monkeypatch):
     app = uploaded(tmp_path, monkeypatch)
     start_button(app).click().run()
 
     next(radio for radio in app.radio if radio.label == "判斷方法").set_value("llm-direct").run()
 
     assert not app.exception
-    assert any("沒有來源文本" in text for text in texts(app, "warning"))
+    assert any(tab.label == "不確定 1" for tab in app.tabs)
+    assert any(tab.label == "無法查核 0" for tab in app.tabs)
 
 
 def test_the_manual_upload_box_says_it_does_not_apply_to_the_uploaded_paper(tmp_path, monkeypatch):

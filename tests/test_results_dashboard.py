@@ -124,16 +124,14 @@ def test_unverifiable_is_a_result_and_is_not_folded_into_the_outstanding_count()
     assert counts.title_only == 0
 
 
-def test_method_b_judged_on_the_title_alone_is_never_counted_as_a_decision():
-    """llm-direct 無證據時是 status=completed＋基礎為篇名；算進去就會讓兩條路徑的
-    判斷基礎不一樣，這是本專案一再出過的錯。"""
+def test_method_b_counts_completed_title_based_classification():
     rows = [
         {"case": {"pair_id": "p1"}, "variant": "llm-direct", "status": "completed",
          "decision_basis": "篇名", "label": "unsupported"},
     ]
     counts = count_judgments(rows, "llm-direct", 1)
-    assert (counts.supported, counts.uncertain, counts.unsupported) == (0, 0, 0)
-    assert (counts.title_only, counts.pending, counts.not_run) == (1, 1, 0)
+    assert (counts.supported, counts.uncertain, counts.unsupported) == (0, 0, 1)
+    assert (counts.title_only, counts.pending, counts.not_run) == (0, 0, 0)
 
 
 def test_an_unknown_status_is_surfaced_rather_than_silently_passed_as_outstanding():

@@ -20,13 +20,14 @@ def _row(pair_id, variant, status, basis, label, **extra):
 
 def test_a_method_without_a_score_leaves_the_column_empty_rather_than_inventing_one():
     """方法 B 與 Jev 的四選一題型都不回傳 0–1 分數，欄位要留空。"""
-    rows = [_row("p1", "llm-direct", "completed", "全文", "supported",
+    rows = [_row("p1", "llm-direct", "completed", "篇名", "supported",
                  model_result={"classification_scheme": "three_choices"})]
     built = build_result_rows(rows, "llm-direct", classify_results(rows, "llm-direct"))
 
-    assert built[0]["判斷結果"] == "確定支持"
+    assert built[0]["判斷結果"] == "支持"
+    assert built[0]["模型分類"] == "supported"
     assert built[0]["分數"] == ""
-    assert built[0]["依據"] == "全文"
+    assert built[0]["依據"] == "篇名"
 
 
 def test_a_noul_score_is_shown_to_two_decimals():
