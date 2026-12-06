@@ -28,6 +28,11 @@ import re
 # 子句邊界：逗號後面接空白（可帶 and／as well as），或分號後面接空白。
 # 句號不算邊界——引用句本身就是一個句子，切到句號等於沒切。
 _BOUNDARY = re.compile(r",\s+(?:and\s+|as\s+well\s+as\s+)?|;\s+")
+_CITATION_BEFORE_BOUNDARY = re.compile(
+    r"(?:\[\d+(?:\s*[,;–—-]\s*\d+)*\]|\([^)]*\b(?:19|20)\d{2}[a-z]?\))\s*$",
+    re.I,
+)
+_CITATION_AFTER_BOUNDARY = re.compile(r"^(?:\[\d|\([^)]*\b(?:19|20)\d{2})", re.I)
 
 # 切出來的片段短於這個長度就不採用，多半是切壞了。
 MIN_SCOPE_CHARS = 15
@@ -61,9 +66,20 @@ def scope_span_for_marker(claim_text: str, citation_marker: str) -> tuple[int, i
         return None
     end = claim_text.index(citation_marker) + len(citation_marker)
     masked = _mask_citations(claim_text)
-    before = [match.end() for match in _BOUNDARY.finditer(masked) if match.end() <= end]
+    # A comma in a list of methods is not a citation boundary.  Split only
+    # after an already cited clause, e.g. "... [17], and ... [18]".
+    boundaries = []
+    for masked_match in _BOUNDARY.finditer(masked):
+        # The citation mask turns "[21]" into spaces, so its greedy \s+
+        # could otherwise swallow the next marker after "[20], [21]".
+        original_match = _BOUNDARY.match(claim_text, masked_match.start())
+        if (original_match
+                and _CITATION_BEFORE_BOUNDARY.search(claim_text[:original_match.start()])
+                and not _CITATION_AFTER_BOUNDARY.match(claim_text[original_match.end():])):
+            boundaries.append(original_match)
+    before = [match.end() for match in boundaries if match.end() <= end]
     start = before[-1] if before else 0
-    tail = _BOUNDARY.search(masked, end)
+    tail = next((match for match in boundaries if match.start() >= end), None)
     stop = tail.start() if tail else len(claim_text)
     while start < stop and claim_text[start] in " ,;.":
         start += 1

@@ -433,10 +433,11 @@ def result_table(rows) -> None:
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
         evidence = escape(row["來源證據"]) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
-        claim_cell = highlight_marker(row["引用句"], row["引用標記"])
+        claim_cell = (f'<div style="color:#101828;font-weight:700">'
+                      f'送進比對：{highlight_marker(row["引用句"], row["引用標記"])}</div>')
         if row.get("原句"):
             # 一句多篇被切過，原句一定要並陳，人工才查得出切點對不對。
-            claim_cell += (f'<div style="color:#98A2B3;font-size:0.8rem;margin-top:6px">'
+            claim_cell += (f'<div style="color:#101828;font-size:0.9rem;margin-top:8px">'
                            f'原句：{highlight_marker(row["原句"], row["引用標記"])}</div>')
         cells.append(
             f'<tr style="border-top:1px solid #E4E7EC;vertical-align:top">'

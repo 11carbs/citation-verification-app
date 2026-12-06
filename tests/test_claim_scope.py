@@ -11,6 +11,18 @@ SENTENCE = (
 )
 
 
+def test_list_commas_do_not_shorten_compound_numeric_citation():
+    sentence = ("Representative systems apply graph traversal, temporal partitioning, "
+                "or heuristic propagation to follow funds [4]–[7].")
+    assert scope_for_marker(sentence, "[4]–[7]") is None
+
+
+def test_adjacent_numeric_markers_share_the_same_claim():
+    sentence = "Large language models suffer from hallucinations [20], [21]."
+    assert scope_for_marker(sentence, "[20]") is None
+    assert scope_for_marker(sentence, "[21]") is None
+
+
 def test_each_marker_gets_the_clause_it_is_attached_to():
     assert scope_for_marker(SENTENCE, "(Dai et al., 2019; Bulatov et al., 2023)") == (
         "utilizing recurrent memory (Dai et al., 2019; Bulatov et al., 2023)")
