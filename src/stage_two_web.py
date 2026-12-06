@@ -194,11 +194,13 @@ def run_pasted_direct(pairs, output_root, config, *, simulated, direct_cache=Non
     return {row["case"]["pair_id"]: row for row in result["results"]}
 
 
-def direct_cache_path(session_state):
-    token = session_state.get("direct_review_token")
-    if not token:
+def direct_cache_path(session_state, query_params):
+    token = session_state.get("direct_review_token") or query_params.get("direct_review")
+    if not isinstance(token, str) or len(token) != 32 or any(char not in "0123456789abcdef" for char in token):
         token = uuid4().hex
-        session_state["direct_review_token"] = token
+    session_state["direct_review_token"] = token
+    if query_params.get("direct_review") != token:
+        query_params["direct_review"] = token
     return Path("output") / "method-b" / token / "direct-requests.sqlite3"
 
 

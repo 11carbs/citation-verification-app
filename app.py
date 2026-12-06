@@ -247,7 +247,7 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
         return [AnalysisRow(pair=pair) for pair in pairs], "missing_key"
     direct = run_pasted_direct(pairs, paper_review_folder() / "pasted",
                                {"OPENROUTER_API_KEY": api_key}, simulated=simulated,
-                               direct_cache=direct_cache_path(st.session_state),
+                               direct_cache=direct_cache_path(st.session_state, st.query_params),
                                retry_errors=st.session_state.get("retry_direct_errors", False))
     if simulated:
         rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
@@ -391,7 +391,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
         outcome, _ = run_web_review(
             payload, ("jev-v1", "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
             paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
-            workers=workers, direct_cache=direct_cache_path(st.session_state),
+            workers=workers, direct_cache=direct_cache_path(st.session_state, st.query_params),
             retry_direct_errors=st.session_state.get("retry_direct_errors", False),
             progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
         )

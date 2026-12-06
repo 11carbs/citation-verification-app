@@ -327,7 +327,8 @@ class StageTwoModels:
     def llm(self, claim: str, title: str) -> dict:
         state = {"claim": claim, "title": title}
         response = self.transport(CHAT_URL, self.direct_request_body(state))
-        audit = {**response.audit, "returned_model": response.payload.get("model") or None}
+        returned_model = response.payload.get("model") if isinstance(response.payload, dict) else None
+        audit = {**response.audit, "returned_model": returned_model if isinstance(returned_model, str) else None}
         result = {"prompt_version": "llm-direct", "input": state, "api": audit}
         if response.error:
             return {**result, "status": "api_error", "error": response.error}

@@ -469,3 +469,17 @@ def test_direct_reservation_survives_interruption_without_duplicate(tmp_path, mo
                                 simulated=True, retry_errors=True, direct_cache=cache)
     assert second["results"][0]["status"] == "request_unknown"
     assert second["summary"]["direct_requests_unconfirmed"] == 1
+
+
+def test_direct_cache_path_survives_reconnect_and_page_switch():
+    from src.stage_two_web import direct_cache_path
+
+    session, home_url = {}, {}
+    path = direct_cache_path(session, home_url)
+    assert direct_cache_path({}, home_url) == path
+    sidebar_url = {}
+    assert direct_cache_path(session, sidebar_url) == path
+    assert sidebar_url["direct_review"] == home_url["direct_review"]
+    invalid_url = {"direct_review": "../../unrelated"}
+    assert direct_cache_path({}, invalid_url) != path
+    assert len(invalid_url["direct_review"]) == 32

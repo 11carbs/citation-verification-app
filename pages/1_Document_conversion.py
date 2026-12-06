@@ -158,7 +158,7 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
     if direct:
         ready = set(ready_ids)
         results = [row for row in results if (row.get("case") or {}).get("pair_id") in ready]
-    counts = count_judgments(results, method, len(ready) if direct else len(outcome.pairs), simulated=simulated)
+    counts = count_judgments(results, method, len(ready) if direct else len(outcome.pairs))
     summary_cards([(counts.total, "引用配對總數", "neutral"),
                    (counts.supported, "支持", "green"),
                    (counts.uncertain, "不確定", "amber"),
@@ -233,7 +233,7 @@ def review_controls(bundle, paper_outcome):
                 progress=lambda completed, total: bar.progress(
                     completed / total, text=f"已處理 {completed}／{total} 筆"
                 ),
-                direct_cache=direct_cache_path(st.session_state),
+                direct_cache=direct_cache_path(st.session_state, st.query_params),
             )
             st.session_state["stage_two_web_result"] = (outcome, csv_data, False)
         except (ValueError, OSError) as error:
