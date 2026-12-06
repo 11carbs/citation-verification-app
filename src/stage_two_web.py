@@ -16,7 +16,8 @@ from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, title
 from src.reference_metadata import extract_reference_metadata
 from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
-from src.stage_two_inputs import _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
+from src.stage_two_inputs import CitationCase, InputCase, _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
+from src.schemas import ReferenceMatchStatus
 from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels
 from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_results, make_manifest
 
@@ -85,6 +86,14 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
         raise ValueError("沒有可顯示的引用配對。")
     ready = [item for item in items if item.case.match_status == "matched"][:limit]
     selected = ready + [item for item in items if item.case.match_status != "matched"]
+    return run_review_items(selected, variants, limit, output_root, config, simulated=simulated,
+                            upload=upload, retry_errors=retry_errors, progress=progress,
+                            request_cap=request_cap, fulltext_cache=fulltext_cache, workers=workers)
+
+
+def run_review_items(selected, variants, limit, output_root, config, *, simulated, upload=None,
+                     retry_errors=False, progress=None, request_cap=None, fulltext_cache=True,
+                     workers=1):
     manual = []
     if upload:
         ref_id, file = upload
@@ -161,6 +170,24 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
                 checkpoint.add_session(time.monotonic() - start, saved)
                 export_results(output, selected, manifest, checkpoint, paused_reason=reason)
         return json.loads((output / "results.json").read_text("utf-8")), (output / "results.csv").read_bytes()
+
+
+def run_pasted_direct(pairs, output_root, config, *, simulated):
+    document = fingerprint([(p.pair_id, p.claim_text, p.ref_raw, p.match_status.value) for p in pairs])
+    items = [
+        InputCase(CitationCase(
+            document, p.pair_id, p.ref_id or f"ref_{p.ref_number}", p.pair_id,
+            p.claim_group_id or p.pair_id, p.claim_text, p.citation_marker, p.ref_raw,
+            match_status="matched" if p.match_status is ReferenceMatchStatus.MATCHED else "missing_reference",
+            error_message=p.error_message,
+        ))
+        for p in pairs
+    ]
+    if not items:
+        return {}
+    result, _ = run_review_items(items, ("llm-direct",), len(items), output_root, config,
+                                 simulated=simulated)
+    return {row["case"]["pair_id"]: row for row in result["results"]}
 
 
 def checked_replay(raw, bundle):

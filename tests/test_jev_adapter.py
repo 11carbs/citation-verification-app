@@ -496,16 +496,12 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     def open_method_b(request, *, timeout):
         messages = json.loads(request.data)["messages"]
         given = json.loads(messages[1]["content"])
-        assert given == {
-            "paragraph": PAIR.claim_text,
-            "bibliography": PAIR.ref_raw,
-            "citation_pairs": [{"pair_id": "pair_001", "claim": PAIR.claim_text, "ref_number": 1}],
-        }
+        assert given == {"claim": PAIR.claim_text, "title": TITLE.title}
         b_requests.append(given)
-        result = {"results": [{"pair_id": "pair_001", "support_score": 0.10}]}
+        result = {"classification": "unsupported"}
         return BytesIO(json.dumps({"choices": [{"message": {"content": json.dumps(result)}}]}).encode())
 
-    monkeypatch.setattr("src.method_b.urlopen", open_method_b)
+    monkeypatch.setattr("src.stage_two_models.urlopen", open_method_b)
 
     app = AppTest.from_file(APP_PATH, default_timeout=10)
     app.secrets["OPENROUTER_API_KEY"] = "test-placeholder"
@@ -549,7 +545,7 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
         audit = json.loads(record["方法 A 查核紀錄"])
         assert sent_title == (TITLE.title if provider else None)
         assert audit.get("verified_source_title") == sent_title
-    assert record["方法 B 支持分數"] == 0.10
+    assert record["方法 B 支持分數"] is None
     assert record["方法 B 證據層級"] == "不支持"
     assert record["方法 B 判斷狀態"] == "完成"
     assert len(b_requests) == 1

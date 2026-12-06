@@ -11,7 +11,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from src.citation_parser import CitationParseError
 from src.document_conversion import ConversionError, convert_document
@@ -26,10 +26,9 @@ from src.results_dashboard import (
     CATEGORIES, CATEGORY_DEFINITIONS, UNVERIFIABLE, classify_results, count_categories,
     unverifiable_reasons,
 )
-from src.stage_two_web import run_web_review
+from src.stage_two_web import run_pasted_direct, run_web_review
 from src.whole_paper import extract_whole_paper
 from src.jev_adapter import OpenRouterJevAdapter
-from src.method_b import DEFAULT_METHOD_B_MODEL, run_method_b
 from src.mock_adapters import MockJevAdapter, MockReferenceLookupAdapter
 from src.mock_data import MOCK_CLAIM, MOCK_REFERENCES
 from src.pairing import build_pairing_outcome
@@ -42,7 +41,7 @@ from src.presentation import (
     summarize_shared_claims,
 )
 from src.reference_lookup import SCHOLAR_REQUEST_SCHEDULE, ReferenceLookupAdapter, RequestsClient
-from src.schemas import AnalysisRow, CitationPair, ReferenceMatchStatus
+from src.schemas import AnalysisRow, CitationPair, DirectJudgment, ReferenceMatchStatus
 from src.source_evidence import EvidenceResolver
 from src.validation import IssueSeverity, validate_required_inputs
 
@@ -242,13 +241,15 @@ def build_reference_adapter() -> ReferenceLookupAdapter:
 
 
 def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
-    if st.session_state.use_mock_pipeline:
-        rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
-        return rows, "mock"
-
-    api_key = read_api_key("OPENROUTER_API_KEY")
-    if not api_key:
+    simulated = st.session_state.use_mock_pipeline
+    api_key = "" if simulated else read_api_key("OPENROUTER_API_KEY")
+    if not simulated and not api_key:
         return [AnalysisRow(pair=pair) for pair in pairs], "missing_key"
+    direct = run_pasted_direct(pairs, paper_review_folder() / "pasted",
+                               {"OPENROUTER_API_KEY": api_key}, simulated=simulated)
+    if simulated:
+        rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
+        return _attach_direct_rows(rows, direct), "mock"
 
     jev_adapter = OpenRouterJevAdapter(
         api_key, include_evidence_excerpt=True, resolve_abstract_title=True,
@@ -261,11 +262,28 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
     else:
         # 關掉取證層時走原本的分階段查摘要，手動上傳不會生效
         rows = run_method_a_pipeline(pairs, build_reference_adapter(), jev_adapter)
-    rows = run_method_b(
-        rows, st.session_state.claim_text, st.session_state.reference_text, api_key,
-        model=os.environ.get("OPENROUTER_METHOD_B_MODEL") or DEFAULT_METHOD_B_MODEL,
-    )
-    return rows, "jev"
+    return _attach_direct_rows(rows, direct), "jev"
+
+
+def _attach_direct_rows(rows, records):
+    updated = []
+    for row in rows:
+        record = records.get(row.pair.pair_id) or {}
+        result = record.get("model_result") or {}
+        api = result.get("api") or {}
+        status = record.get("status")
+        text = {"completed": "完成", "api_error": "API 失敗", "review_required": "配對待核對",
+                "missing_title": "缺少篇名", "identity_conflict": "書目身分衝突",
+                "input_limit": "輸入超過上限"}.get(status, "尚未執行")
+        if record.get("error"):
+            text += "：" + record["error"]
+        direct = DirectJudgment(
+            text, api.get("model", ""), api.get("request_id", ""),
+            classification=record.get("label") or "",
+            title=(result.get("input") or {}).get("title", ""), audit=api,
+        )
+        updated.append(replace(row, direct_judgment=direct))
+    return updated
 
 
 def _store_paper(name, file_id, outcome, bundle, error) -> None:
@@ -479,7 +497,7 @@ with st.container(border=True):
         help="此模式不會呼叫外部 API；結果只用來測試串接與畫面。",
     )
     if not use_mock_pipeline:
-        st.caption("正式比對時，方法 A 會將引用句和證據送到 OpenRouter，方法 B 會送出貼上的段落與書目。")
+        st.caption("正式比對時，方法 A 會將引用句和證據送到 OpenRouter，方法 B 只會送出引用句與被引文獻篇名。")
     paper = st.file_uploader(
         "① 上傳論文全文",
         type=PAPER_UPLOAD_TYPES,
@@ -779,12 +797,12 @@ if st.session_state.show_results:
         if result_mode == "mock":
             st.warning(
                 "目前方法 A 顯示的是 MOCK 摘要與 Jev 結果，只供串接測試；"
-                "方法 B 在開發測試模式保持空白。"
+                "方法 B 顯示離線模擬分類。"
             )
         elif result_mode == "missing_key":
             st.warning("尚未設定 OPENROUTER_API_KEY，目前只顯示引用配對。")
         elif result_mode == "jev":
-            st.info("方法 A 使用 Jev，方法 B 使用一般 LLM 直接判讀貼上的書目。")
+            st.info("方法 A 使用 Jev，方法 B 使用一般 LLM 直接判斷引用句與篇名。")
         if shared_claims:
             st.subheader("方法 A 共引子主張涵蓋")
             for group in shared_claims:

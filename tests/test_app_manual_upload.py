@@ -222,7 +222,7 @@ class JevStub:
             "evidence_excerpt": {"type": "choice", "choice": "none"},
         }
         monkeypatch.setattr("src.jev_adapter.urlopen", self.open)
-        monkeypatch.setattr("src.method_b.urlopen", self.open_method_b)
+        monkeypatch.setattr("src.stage_two_models.urlopen", self.open_method_b)
 
     def open(self, request, *, timeout):
         import json
@@ -244,7 +244,7 @@ class JevStub:
     def open_method_b(self, request, *, timeout):
         import json
         from io import BytesIO
-        result = {"results": [{"pair_id": "pair_001", "support_score": 0.5}]}
+        result = {"classification": "uncertain"}
         body = {"choices": [{"message": {"content": json.dumps(result)}}]}
         return BytesIO(json.dumps(body).encode("utf-8"))
 
