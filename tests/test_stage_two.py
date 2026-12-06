@@ -306,9 +306,37 @@ def test_cli_exports_and_compares_full_source_and_content_gold_separately(tmp_pa
 
 def test_new_b_rejects_unexpected_tool_use():
     def transport(endpoint, body):
-        return ApiResponse({"choices": [{"message": {"content": '{"classification":"supported"}',
+        return ApiResponse({"choices": [{"message": {"content": '{"support_score":0.85}',
                                                      "tool_calls": [{"id": "tool"}]}}]}, {})
 
     result = StageTwoModels(transport).llm(CASE.claim_text, REFERENCE.title)
     assert result["status"] == "api_error"
     assert "label" not in result
+
+
+@pytest.mark.parametrize(("score", "label"), [
+    (0.10, "unsupported"), (0.395, "unsupported"), (0.40, "uncertain"),
+    (0.695, "uncertain"), (0.70, "supported"), (0.99, "supported"),
+])
+def test_direct_score_classification_uses_original_precision(score, label):
+    def transport(endpoint, body):
+        assert json.loads(body["messages"][1]["content"]) == {"claim": CASE.claim_text, "title": REFERENCE.title}
+        assert body["response_format"]["json_schema"]["schema"]["required"] == ["support_score"]
+        return ApiResponse({"choices": [{"message": {"content": json.dumps({"support_score": score})}}]}, {})
+
+    result = StageTwoModels(transport).llm(CASE.claim_text, REFERENCE.title)
+    assert result["status"] == "completed"
+    assert result["score"] == result["raw_score"] == score
+    assert result["label"] == label
+
+
+@pytest.mark.parametrize("content", [
+    '{"support_score":0.09}', '{"support_score":1}', '{"support_score":true}',
+    '{"support_score":NaN}', '{"support_score":"0.8"}', '{"classification":"supported"}',
+    '{"support_score":0.8,"classification":"supported"}',
+])
+def test_direct_score_rejects_invalid_responses(content):
+    response = ApiResponse({"choices": [{"message": {"content": content}}]}, {})
+    result = StageTwoModels(lambda endpoint, body: response).llm(CASE.claim_text, REFERENCE.title)
+    assert result["status"] == "api_error"
+    assert "score" not in result and "label" not in result

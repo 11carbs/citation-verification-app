@@ -54,7 +54,7 @@ def test_resume_preserves_b_if_jev_later_finds_evidence_conflict(tmp_path):
         rows = {row["variant"]: row for row in csv.DictReader(handle)}
     assert rows["llm-direct"]["status"] == "completed"
     assert rows["llm-direct"]["label"] == "uncertain"
-    assert rows["llm-direct"]["score"] == ""
+    assert rows["llm-direct"]["score"] == "0.55"
 
 
 def _provider(full):

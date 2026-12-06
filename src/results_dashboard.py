@@ -325,7 +325,11 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
         if variant == "llm-direct":
             labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持"}
             if status == "completed" and basis == EvidenceBasis.TITLE.value and label in labels:
-                outcomes[pair_id] = PairOutcome(pair_id, labels[label], label, None, scheme, basis, "", status)
+                outcomes[pair_id] = PairOutcome(
+                    pair_id, labels[label], label,
+                    score if type(score) in (int, float) and 0.10 <= score <= 0.99 else None,
+                    scheme, basis, "", status,
+                )
             else:
                 reason = (_STATUS_REASONS.get(status, REASON_UNKNOWN) if status != "completed"
                           else "直接判斷的分類或輸入依據不符")

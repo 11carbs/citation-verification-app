@@ -65,6 +65,12 @@ CATEGORY_TONES = {
     "無法查核": ("#F2F4F7", "#475467"),
 }
 
+CATEGORY_TONES.update({
+    "支持": CATEGORY_TONES["確定支持"],
+    "不確定": CATEGORY_TONES["輕微錯誤"],
+    "不支持": CATEGORY_TONES["嚴重錯誤"],
+})
+
 
 st.set_page_config(
     page_title="未獲來源支持引用偵測系統",
@@ -281,6 +287,7 @@ def _attach_direct_rows(rows, records):
             text += "：" + record["error"]
         direct = DirectJudgment(
             text, api.get("model", ""), api.get("request_id", ""),
+            raw_score=result.get("raw_score"),
             classification=record.get("label") or "",
             title=(result.get("input") or {}).get("title", ""), audit=api,
         )
@@ -732,7 +739,7 @@ if _review is not None:
             if len(_methods) > 1 else (_methods[0] if _methods else "")
         _direct = _method == "llm-direct"
         if _direct:
-            st.caption("方法 B 依引用句與被引文獻篇名直接判斷。三種分類反映模型的判斷結果。")
+            st.caption("方法 B 依引用句與被引文獻篇名給出支持分數，再依 0.40、0.70 分類為不支持、不確定或支持。")
         # 只算真的送去比對的配對。查核流程會把配對不唯一的引用也一起送進去，
         # 不濾掉的話它們會被算進分母以外的類別，百分比會超過 100%。
         _ready_ids = {pair.pair_id for pair in _bundle.ready_pairs}

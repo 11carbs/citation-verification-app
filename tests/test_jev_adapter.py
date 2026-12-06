@@ -498,7 +498,7 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
         given = json.loads(messages[1]["content"])
         assert given == {"claim": PAIR.claim_text, "title": TITLE.title}
         b_requests.append(given)
-        result = {"classification": "unsupported"}
+        result = {"support_score": 0.10}
         return BytesIO(json.dumps({"choices": [{"message": {"content": json.dumps(result)}}]}).encode())
 
     monkeypatch.setattr("src.stage_two_models.urlopen", open_method_b)
@@ -545,7 +545,7 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
         audit = json.loads(record["方法 A 查核紀錄"])
         assert sent_title == (TITLE.title if provider else None)
         assert audit.get("verified_source_title") == sent_title
-    assert record["方法 B 支持分數"] is None
+    assert record["方法 B 支持分數"] == 0.10
     assert record["方法 B 證據層級"] == "不支持"
     assert record["方法 B 判斷狀態"] == "完成"
     assert len(b_requests) == 1

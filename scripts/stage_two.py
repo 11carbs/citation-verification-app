@@ -52,7 +52,7 @@ def simulated_transport(endpoint: str, body: dict) -> ApiResponse:
     }
     if "questions" not in body:
         return ApiResponse({"choices": [{"finish_reason": "stop",
-                                        "message": {"content": '{"classification":"uncertain"}'}}]}, audit)
+                                        "message": {"content": '{"support_score":0.55}'}}]}, audit)
     name, question = next(iter(body["questions"].items()))
     if question["type"] == "noul":
         answer = {"type": "noul", "noul": 0.55}

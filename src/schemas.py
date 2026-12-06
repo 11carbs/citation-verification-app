@@ -187,7 +187,7 @@ class AnalysisRow:
             "摘要來源網址": self.reference.abstract_url if self.reference else "",
             "摘要 HTTP 請求紀錄": json.dumps(self.reference.attempts, ensure_ascii=False)
             if self.reference and self.reference.attempts else "",
-            "方法 B 支持分數": _score(self.method_b),
+            "方法 B 支持分數": direct.raw_score if direct and direct.classification else _score(self.method_b),
             "方法 B 證據層級": ({"supported": "支持", "uncertain": "不確定", "unsupported": "不支持"}.get(
                 direct.classification, "") if direct and direct.classification else _band(self.method_b)),
             "方法 B 判斷依據": EvidenceBasis.TITLE.value if direct and direct.title else _evidence(self.method_b),

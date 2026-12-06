@@ -73,7 +73,7 @@ def build_result_rows(results: list[dict], variant: str,
         direct = variant == "llm-direct"
         rows.append({
             "判斷結果": outcome.category,
-            "分數": "" if outcome.score is None else f"{outcome.score:.2f}",
+            "分數": "" if outcome.score is None else (str(outcome.score) if direct else f"{outcome.score:.2f}"),
             "依據": outcome.basis if outcome.category != UNVERIFIABLE else "",
             "原因": outcome.reason,
             "引用句": case.get("claim_text", ""),

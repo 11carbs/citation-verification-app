@@ -244,7 +244,7 @@ class JevStub:
     def open_method_b(self, request, *, timeout):
         import json
         from io import BytesIO
-        result = {"classification": "uncertain"}
+        result = {"support_score": 0.50}
         body = {"choices": [{"message": {"content": json.dumps(result)}}]}
         return BytesIO(json.dumps(body).encode("utf-8"))
 

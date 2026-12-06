@@ -232,6 +232,7 @@ def test_method_b_displays_its_title_based_classification(tmp_path, monkeypatch)
     next(radio for radio in app.radio if radio.label == "判斷方法").set_value("llm-direct").run()
 
     assert not app.exception
+    assert any("分數 0.55" in text for text in texts(app, "markdown"))
     assert any(tab.label == "不確定 1" for tab in app.tabs)
     assert any(tab.label == "無法查核 0" for tab in app.tabs)
 
