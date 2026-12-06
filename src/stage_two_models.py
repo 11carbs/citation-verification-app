@@ -199,7 +199,7 @@ class OpenRouterTransport:
                 error = ""
             except HTTPError as exc:
                 status = exc.code
-                if status in {429, 500, 502, 503, 504}:
+                if status == 429 or endpoint != CHAT_URL and status in {500, 502, 503, 504}:
                     retry_delay = _retry_seconds(exc.headers.get("Retry-After", "") if exc.headers else "", attempt)
                 exc.close()
                 error = f"OpenRouter HTTP {status}"
@@ -316,15 +316,19 @@ class StageTwoModels:
         except DecisionError as error:
             return {**result, "status": "api_error", "error": str(error)}
 
-    def llm(self, claim: str, title: str) -> dict:
-        state = {"claim": claim, "title": title}
-        response = self.transport(CHAT_URL, {
+    def direct_request_body(self, state: dict) -> dict:
+        return {
             "model": self.llm_model, "temperature": 0, "provider": {"require_parameters": True},
             "plugins": [{"id": "web", "enabled": False}], "response_format": DIRECT_FORMAT,
             "messages": [{"role": "system", "content": _DIRECT},
                          {"role": "user", "content": json.dumps(state, ensure_ascii=False)}],
-        })
-        result = {"prompt_version": "llm-direct", "input": state, "api": response.audit}
+        }
+
+    def llm(self, claim: str, title: str) -> dict:
+        state = {"claim": claim, "title": title}
+        response = self.transport(CHAT_URL, self.direct_request_body(state))
+        audit = {**response.audit, "returned_model": response.payload.get("model") or None}
+        result = {"prompt_version": "llm-direct", "input": state, "api": audit}
         if response.error:
             return {**result, "status": "api_error", "error": response.error}
         try:

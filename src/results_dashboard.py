@@ -74,6 +74,7 @@ _STATUS_REASONS = {
     "input_limit": "引用句或篇名超過可驗證字數上限",
     "review_required": "引用與書目配對不唯一",
     "api_error": "判斷模型呼叫失敗",
+    "request_unknown": "請求結果未確認",
     "q1_stopped": "僅以篇名判定不相關，未比對內容",
 }
 # status 是 completed 但判斷基礎不是全文或摘要（方法 B 沒有證據時就是這樣）。

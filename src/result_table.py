@@ -92,6 +92,7 @@ def build_result_rows(results: list[dict], variant: str,
                 "請求模型": api.get("requested_model"), "回傳模型": api.get("returned_model"),
                 "請求識別碼": api.get("request_id"), "耗時秒數": api.get("elapsed_seconds"),
                 "費用美元": api.get("cost_usd"), "費用來源": api.get("cost_basis"),
+                "重用既有請求": api.get("reused", False) if api else "",
             } if direct else {}),
         })
     return rows

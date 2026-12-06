@@ -305,7 +305,7 @@ def test_h02_shared_phase_and_cost_arithmetic():
     assert shared["actual_batch_api_cost"]["known_usd"] == pytest.approx(.018)
     assert shared["methods"]["jev-v1"]["attributed_api_cost"]["known_usd"] == pytest.approx(.010)
     assert shared["methods"]["jev-v1"]["attributed_phase_seconds"] == 20
-    assert shared["methods"]["llm-direct"]["attributed_phase_seconds"] == 3
+    assert shared["methods"]["llm-direct"]["attributed_phase_seconds"] == 2
     assert shared["methods"]["jev-v1"]["independent_wall_seconds"] is None
     assert shared["source_stage_seconds"]["abstract_fallback_seconds"] == 3
 

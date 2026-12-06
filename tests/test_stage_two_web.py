@@ -403,3 +403,69 @@ def test_every_worker_shares_the_same_429_cooldown(tmp_path, monkeypatch):
     assert all(shared is cooldown_dicts[0] for shared in cooldown_dicts), \
         "每條執行緒各有一份 429 冷卻紀錄"
     assert cooldown_dicts[0] == {}
+
+
+def test_direct_request_reused_across_limits_and_output_roots(tmp_path, monkeypatch):
+    calls = []
+    simulate = stage_two.simulated_transport
+
+    def capture(endpoint, body):
+        calls.append(body)
+        response = simulate(endpoint, body)
+        response.audit.update(cost_usd=0.01, cost_basis="api_reported")
+        return response
+
+    monkeypatch.setattr(stage_two, "simulated_transport", capture)
+    bundle = multi_citation_bundle()
+    cache = tmp_path / "direct-cache.sqlite3"
+    base, _ = run_web_review(bundle, ("llm-direct",), 1, tmp_path / "home", {},
+                             simulated=True, direct_cache=cache)
+    extended, _ = run_web_review(bundle, ("llm-direct",), 2, tmp_path / "side", {},
+                                 simulated=True, direct_cache=cache)
+    assert base["summary"]["api"]["known_usd"] == 0.01
+    assert extended["summary"]["api"]["known_usd"] == 0.01
+    assert extended["summary"]["api"]["reused_model_calls"] == 1
+    assert len(calls) == 2
+    assert {frozenset(json.loads(body["messages"][1]["content"])) for body in calls} == {
+        frozenset({"claim", "title"})
+    }
+    replay = checked_replay(json.dumps(extended).encode(), bundle)
+    assert replay["summary"]["efficiency"] == extended["summary"]["efficiency"]
+
+
+def test_direct_timeout_never_replays_ambiguous_request(tmp_path, monkeypatch):
+    from src.stage_two_models import ApiResponse
+
+    calls = []
+    def timeout(endpoint, body):
+        calls.append(body)
+        return ApiResponse({}, {"trace_id": "timeout", "attempts": [{"http_status": None}]}, "timeout")
+
+    monkeypatch.setattr(stage_two, "simulated_transport", timeout)
+    bundle = bundle_for("pdf")
+    for root in ("home", "side"):
+        out, _ = run_web_review(bundle, ("llm-direct",), 1, tmp_path / root, {}, simulated=True,
+                                retry_errors=True, direct_cache=tmp_path / "direct.sqlite3")
+        assert out["results"][0]["status"] == "request_unknown"
+    assert len(calls) == 1
+
+
+def test_direct_reservation_survives_interruption_without_duplicate(tmp_path, monkeypatch):
+    def interrupted(endpoint, body):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stage_two, "simulated_transport", interrupted)
+    bundle = bundle_for("pdf")
+    cache = tmp_path / "direct.sqlite3"
+    first, _ = run_web_review(bundle, ("llm-direct",), 1, tmp_path / "first", {},
+                               simulated=True, direct_cache=cache)
+    assert not first["results"] and first["summary"]["paused_reason"]
+
+    def must_not_run(endpoint, body):
+        pytest.fail("An interrupted request may already have been sent")
+
+    monkeypatch.setattr(stage_two, "simulated_transport", must_not_run)
+    second, _ = run_web_review(bundle, ("llm-direct",), 1, tmp_path / "second", {},
+                                simulated=True, retry_errors=True, direct_cache=cache)
+    assert second["results"][0]["status"] == "request_unknown"
+    assert second["summary"]["direct_requests_unconfirmed"] == 1

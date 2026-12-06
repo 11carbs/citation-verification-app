@@ -26,7 +26,7 @@ from src.results_dashboard import (
     CATEGORIES, CATEGORY_DEFINITIONS, UNVERIFIABLE, classify_results, count_categories,
     unverifiable_reasons,
 )
-from src.stage_two_web import run_pasted_direct, run_web_review
+from src.stage_two_web import direct_cache_path, run_pasted_direct, run_web_review
 from src.whole_paper import extract_whole_paper
 from src.jev_adapter import OpenRouterJevAdapter
 from src.mock_adapters import MockJevAdapter, MockReferenceLookupAdapter
@@ -246,7 +246,9 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
     if not simulated and not api_key:
         return [AnalysisRow(pair=pair) for pair in pairs], "missing_key"
     direct = run_pasted_direct(pairs, paper_review_folder() / "pasted",
-                               {"OPENROUTER_API_KEY": api_key}, simulated=simulated)
+                               {"OPENROUTER_API_KEY": api_key}, simulated=simulated,
+                               direct_cache=direct_cache_path(st.session_state),
+                               retry_errors=st.session_state.get("retry_direct_errors", False))
     if simulated:
         rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
         return _attach_direct_rows(rows, direct), "mock"
@@ -255,7 +257,7 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
         api_key, include_evidence_excerpt=True, resolve_abstract_title=True,
     )
     if st.session_state.use_evidence_layer:
-        # 現行架構第 5 點：兩條判斷路徑要拿到同一份證據，所以證據由取證層先備好
+        # 方法 A 的內容證據由現有取證層準備。
         rows = run_method_a_pipeline(
             pairs, None, jev_adapter, evidence_resolver=build_evidence_resolver(),
         )
@@ -274,7 +276,7 @@ def _attach_direct_rows(rows, records):
         status = record.get("status")
         text = {"completed": "完成", "api_error": "API 失敗", "review_required": "配對待核對",
                 "missing_title": "缺少篇名", "identity_conflict": "書目身分衝突",
-                "input_limit": "輸入超過上限"}.get(status, "尚未執行")
+                "input_limit": "輸入超過上限", "request_unknown": "請求結果未確認"}.get(status, "尚未執行")
         if record.get("error"):
             text += "：" + record["error"]
         direct = DirectJudgment(
@@ -389,7 +391,8 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
         outcome, _ = run_web_review(
             payload, ("jev-v1", "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
             paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
-            workers=workers,
+            workers=workers, direct_cache=direct_cache_path(st.session_state),
+            retry_direct_errors=st.session_state.get("retry_direct_errors", False),
             progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
         )
     finally:
@@ -446,11 +449,15 @@ def result_table(rows) -> None:
             detail = f'原因：{escape(row["原因"])}'
         elif row["依據"]:
             detail += f'<br>依據：{escape(row["依據"])}'
+        if row.get("錯誤詳情"):
+            detail += f'<br>{escape(row["錯誤詳情"])}'
         reference = escape(row["被引文獻"])
+        if row.get("實際送出篇名"):
+            reference += f'<br>判斷用篇名：{escape(row["實際送出篇名"])}'
         if row["連結"]:
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
-        evidence = escape(row["來源證據"]) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
+        evidence = ("篇名直接判斷" if "模型分類" in row else escape(row["來源證據"])) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
         claim_cell = highlight_marker(row["引用句"], row["引用標記"])
         if row.get("原句"):
             # 一句多篇被切過，原句一定要並陳，人工才查得出切點對不對。
@@ -673,6 +680,8 @@ with st.container(border=True):
             st.warning(f"上限 {request_cap} 低於這 {batch} 筆的概估需求 {suggested}，"
                        "會跑到一半停下來。進度會保存，可以再按一次續跑。")
 
+    if not st.session_state.use_mock_pipeline:
+        st.checkbox("重試方法 B 已確認失敗的請求", key="retry_direct_errors")
     start_label = f"開始比對（{batch} 筆）" if paper_selected else "開始比對"
     # 舊流程不擋按鈕：擋了的話 validate_required_inputs 的「請先貼上欲比對的段落」
     # 永遠不會出現，使用者只看到一顆按不下去的按鈕，不知道少了什麼。
@@ -683,7 +692,7 @@ with st.container(border=True):
     with right:
         if st.button(start_label, type="primary", width="stretch", disabled=not can_start):
             if paper_selected:
-                # 上傳論文走整篇流程；兩條判斷路徑跑同一批配對、同一份證據。
+                # 上傳論文走整篇流程；兩種方法共用配對與引用句。
                 try:
                     st.session_state.paper_review = run_paper_review(
                         paper_bundle, st.session_state.use_mock_pipeline, request_cap, batch,
@@ -715,8 +724,8 @@ if _review is not None:
         _paused = (_review.get("summary") or {}).get("paused_reason")
         if _paused:
             st.warning(f"這一批沒有跑完：{_paused} 已保存進度，可以再按一次「開始比對」續跑。")
-        _methods = list(dict.fromkeys(row.get("variant") for row in _review["results"]
-                                      if row.get("variant")))
+        _methods = (_review.get("manifest") or {}).get("variants") or list(dict.fromkeys(
+            row["variant"] for row in _review["results"] if row.get("variant")))
         _method = st.radio("判斷方法", _methods, horizontal=True, key="paper_method",
                            help="方法 A（jev-*）比對取回來的全文或摘要；"
                                 "方法 B（llm-direct）目前只拿到引用句與篇名。") \
@@ -741,6 +750,13 @@ if _review is not None:
         _cards = [(name, value, share) for name, (_, value, share) in
                   zip(("總計", *_categories), _counts.as_cards())]
         category_cards(_cards)
+        if _direct:
+            _cost = ((_review.get("summary") or {}).get("efficiency") or {}).get("methods", {}).get(_method, {})
+            if _cost:
+                _api = _cost["attributed_api_cost"]
+                st.caption(f"模型呼叫 {_api['model_calls']} 次，重用 {_api.get('reused_model_calls', 0)} 筆，"
+                           f"模型耗時 {_cost['llm_seconds']:.2f} 秒，已回報費用 US$ {_api['known_usd']:.6f}。"
+                           + ("部分費用未回報。" if _api["incomplete_cost"] else ""))
         if _counts.not_run:
             st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，上面四格的百分比以已執行的筆數為分母。"
                     f"尚未執行 {_counts.not_run} 筆不計入四格——還沒跑到是進度，不是查不到。"

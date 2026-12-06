@@ -8,6 +8,7 @@ import csv
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 import json
+from io import StringIO
 import os
 from pathlib import Path
 import platform
@@ -15,6 +16,7 @@ import sqlite3
 import threading
 import time
 
+from src.direct_requests import DirectRequests
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.stage_two_evidence import _identifier_conflicts
 from src.schemas import EvidenceBasis
@@ -33,8 +35,12 @@ class Checkpoint:
     把每個方法包起來：單執行緒時這把鎖從不競爭，行為與之前完全相同。
     """
 
-    def __init__(self, output: Path, manifest: dict) -> None:
+    def __init__(self, output: Path, manifest: dict, *, direct_cache: Path | None = None) -> None:
         self.simulated = bool(manifest.get("simulated"))
+        self.retry_direct_errors = None
+        self.direct_origin = fingerprint(str(output.resolve()))
+        self.direct_requests = (DirectRequests(direct_cache or output / "direct-requests.sqlite3")
+                                if "llm-direct" in manifest.get("variants", ()) else None)
         self._lock = threading.RLock()
         self.db = sqlite3.connect(output / "checkpoint.sqlite3", check_same_thread=False)
         with self.db:
@@ -237,9 +243,12 @@ class StageTwoRunner:
             self._record(item, variant, item.reference, status="identity_conflict",
                          error=item.reference.note or "被引文獻書目身分衝突")
             return
+        retry = self.checkpoint.retry_direct_errors
+        retry = self.retry_api_errors if retry is None else retry
         cached = self.checkpoint.read(case.key, variant)
-        if cached is not None and not (self.retry_api_errors and cached["status"] == "api_error"):
-            return
+        if cached is not None and cached["status"] != "request_unknown":
+            if not (retry and cached["status"] == "api_error"):
+                return
         if case.match_status != "matched":
             self._record(item, variant, status="review_required", error=case.error_message)
             return
@@ -255,7 +264,34 @@ class StageTwoRunner:
         if len(case.claim_text) > MAX_CLAIM_CHARS or len(title) > MAX_TITLE_CHARS:
             self._record(item, variant, reference, status="input_limit", error="引用句或篇名超過字數上限")
             return
-        result = self._call(self.models.llm, case.claim_text, title)
+        requests = self.checkpoint.direct_requests
+        state = {"claim": case.claim_text, "title": title}
+        key = fingerprint([case.key, case.ref_id, self.checkpoint.simulated, self.models.direct_request_body(state)])
+        owned, previous = requests.reserve(key, retry_errors=retry)
+        if not owned:
+            if previous is None:
+                self._record(item, variant, reference, status="request_unknown",
+                             error="先前請求仍在進行或未能確認結果，未自動重送")
+            else:
+                result = dict(previous)
+                origin = result.pop("_direct_origin", None)
+                if origin != self.checkpoint.direct_origin:
+                    result["api"] = {**result.get("api", {}), "reused": True}
+                self._record(item, variant, reference, model_result=result)
+            return
+        try:
+            result = self._call(self.models.llm, case.claim_text, title)
+        except BudgetExhausted:
+            requests.finish(key, previous)
+            raise
+        attempts = (result.get("api") or {}).get("attempts") or []
+        last_http_status = attempts[-1].get("http_status") if attempts else None
+        if result["status"] == "api_error" and (
+            (not attempts and not result.get("api"))
+            or (attempts and (last_http_status is None or 500 <= last_http_status < 600))
+        ):
+            result = {**result, "status": "request_unknown"}
+        requests.finish(key, {**result, "_direct_origin": self.checkpoint.direct_origin})
         self._record(item, variant, reference, model_result=result)
 
     def _hold_if_conflicted(self, item: InputCase, variants: tuple[str, ...]) -> bool:
@@ -387,9 +423,12 @@ class StageTwoRunner:
 
 
 def cost_summary(calls: list[dict]) -> dict:
+    reused = sum(bool(call.get("reused")) for call in calls)
+    calls = [call for call in calls if not call.get("reused")]
     known = [call["cost_usd"] for call in calls if call.get("cost_basis") == "api_reported"]
     return {
         "model_calls": len(calls),
+        **({"reused_model_calls": reused} if reused else {}),
         "http_attempts": sum(len(call.get("attempts", ())) for call in calls),
         "known_usd": sum(known),
         "calls_with_cost": len(known),
@@ -438,11 +477,13 @@ def efficiency_summary(manifest: dict, stages: list[dict], calls: list[dict], ac
     api_seconds = Counter()
     waited = Counter()
     for call in calls:
+        if call.get("reused"):
+            continue
         api_seconds[call["step"]] += call.get("elapsed_seconds", 0)
         waited[call["step"]] += call.get("wait_seconds", 0)
     for variant in manifest["variants"]:
         steps = {variant} if variant == "llm-direct" else {variant, "q1", "title_fallback"}
-        bibliographic = seconds["bibliography_title_seconds"]
+        bibliographic = 0.0 if variant == "llm-direct" else seconds["bibliography_title_seconds"]
         evidence_seconds = 0.0 if variant == "llm-direct" else seconds["evidence_pipeline_seconds"]
         model_seconds = sum(api_seconds[step] for step in steps)
         scope[variant] = {
@@ -497,6 +538,7 @@ _CSV_COLUMNS = (
     "model", "prompt_version", "request_id", "raw_response", "elapsed_seconds", "usage", "cost_usd", "cost_basis",
     "identity_state", "source_identity", "reference_version", "title_source",
     "snapshot_identity_status", "snapshot_acquisition", "error",
+    "requested_model", "returned_model", "reused", "title_sent",
 )
 
 
@@ -518,6 +560,10 @@ def _csv_row(record: dict) -> dict:
     api = result.get("api") or {}
     for name in ("model", "request_id", "elapsed_seconds", "cost_usd", "cost_basis"):
         output[name] = api.get(name)
+    if record["variant"] == "llm-direct":
+        output.update(requested_model=api.get("requested_model"), returned_model=api.get("returned_model"),
+                      reused=api.get("reused", False) if api else None,
+                      title_sent=(result.get("input") or {}).get("title"))
     output.update(
         q1_choice=q1.get("choice"), q1_probabilities=q1.get("probabilities"), q1_confidence=q1.get("confidence"),
         q1_request_id=(q1.get("api") or {}).get("request_id"),
@@ -530,6 +576,14 @@ def _csv_row(record: dict) -> dict:
     if output["basis"] is None and record["variant"] == "llm-direct" and result:
         output["basis"] = EvidenceBasis.TITLE
     return {name: canonical(value) if isinstance(value, (list, dict, tuple)) else value for name, value in output.items()}
+
+
+def results_csv_bytes(records):
+    stream = StringIO()
+    writer = csv.DictWriter(stream, fieldnames=_CSV_COLUMNS)
+    writer.writeheader()
+    writer.writerows(_csv_row(record) for record in records)
+    return stream.getvalue().encode("utf-8-sig")
 
 
 def export_results(output: Path, inputs: list[InputCase], manifest: dict, checkpoint: Checkpoint,
@@ -557,6 +611,8 @@ def export_results(output: Path, inputs: list[InputCase], manifest: dict, checkp
     summary = {
         "expected_results": len(inputs) * len(manifest["variants"]), "saved_results": len(results),
         "active_seconds": active, "api": cost_summary(calls), "paused_reason": paused_reason,
+        "direct_requests_unconfirmed": sum(row["variant"] == "llm-direct" and row["status"] == "request_unknown"
+                                           for row in results),
         "efficiency": efficiency_summary(manifest, stages, calls, active, checkpoint.resume_summary()),
     }
     _write_json(output / "results.json", {

@@ -21,7 +21,8 @@ from src.results_dashboard import (
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.sticky_default import follow_suggestion
 from src.stage_two_models import VARIANTS
-from src.stage_two_web import checked_replay, run_web_review
+from src.stage_two_web import checked_replay, direct_cache_path, run_web_review
+from src.stage_two_run import results_csv_bytes
 
 
 def format_locations(locations):
@@ -144,8 +145,8 @@ def actual_source_summary(outcome, bundle, results, *, simulated=False):
         ]), hide_index=True, width="stretch")
 
 
-def actual_judgment_summary(outcome, results, *, simulated=False):
-    methods = list(dict.fromkeys(row.get("variant") for row in results if row.get("variant")))
+def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), ready_ids=()):
+    methods = list(dict.fromkeys((*variants, *(row["variant"] for row in results if row.get("variant")))))
     st.subheader("第三步｜引用內容判斷")
     if not methods:
         st.caption("尚未產生內容判斷結果。")
@@ -155,7 +156,7 @@ def actual_judgment_summary(outcome, results, *, simulated=False):
     method = st.selectbox("顯示哪一種判斷方法", methods, key="dashboard_method")
     direct = method == "llm-direct"
     if direct:
-        ready = {pair.pair_id for pair in outcome.pairs if pair.reference is not None}
+        ready = set(ready_ids)
         results = [row for row in results if (row.get("case") or {}).get("pair_id") in ready]
     counts = count_judgments(results, method, len(ready) if direct else len(outcome.pairs), simulated=simulated)
     summary_cards([(counts.total, "引用配對總數", "neutral"),
@@ -232,6 +233,7 @@ def review_controls(bundle, paper_outcome):
                 progress=lambda completed, total: bar.progress(
                     completed / total, text=f"已處理 {completed}／{total} 筆"
                 ),
+                direct_cache=direct_cache_path(st.session_state),
             )
             st.session_state["stage_two_web_result"] = (outcome, csv_data, False)
         except (ValueError, OSError) as error:
@@ -259,7 +261,15 @@ def review_controls(bundle, paper_outcome):
     # 用這份結果自己的 manifest 判斷，不用畫面上的勾選框：顯示的可能是先前跑的或重播的結果。
     was_simulated = bool((outcome.get("manifest") or {}).get("simulated"))
     actual_source_summary(paper_outcome, bundle, outcome["results"], simulated=was_simulated)
-    actual_judgment_summary(paper_outcome, outcome["results"], simulated=was_simulated)
+    actual_judgment_summary(paper_outcome, outcome["results"], simulated=was_simulated,
+                            variants=(outcome.get("manifest") or {}).get("variants") or (),
+                            ready_ids=(pair.pair_id for pair in bundle.ready_pairs))
+    direct_summary = (summary.get("efficiency") or {}).get("methods", {}).get("llm-direct")
+    if direct_summary:
+        api = direct_summary["attributed_api_cost"]
+        st.caption(f"方法 B 模型呼叫 {api['model_calls']} 次，重用 {api.get('reused_model_calls', 0)} 筆，"
+                   f"模型耗時 {direct_summary['llm_seconds']:.2f} 秒，已回報費用 US$ {api['known_usd']:.6f}。"
+                   + ("部分費用未回報。" if api["incomplete_cost"] else ""))
     originals = {p["pair_id"]: p["claim_text"] for p in payload["ready_pairs"]}
     rows = []
     for row in outcome["results"]:
@@ -277,7 +287,7 @@ def review_controls(bundle, paper_outcome):
     frame = pd.DataFrame(rows)
     st.dataframe(frame, hide_index=True, width="stretch")
     if not csv_data:
-        csv_data = frame.to_csv(index=False).encode("utf-8-sig")
+        csv_data = results_csv_bytes(outcome["results"])
     st.download_button("下載查核結果 CSV", csv_data, "stage-two-results.csv", "text/csv", on_click="ignore")
     st.download_button("下載查核結果 JSON", json.dumps(outcome, ensure_ascii=False, indent=2),
                        "stage-two-results.json", "application/json", on_click="ignore")
