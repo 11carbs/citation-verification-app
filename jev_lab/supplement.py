@@ -8,8 +8,13 @@ import re
 import time
 from types import SimpleNamespace
 
-from src.fulltext_sources import FullTextFetcher, FullTextResult, FullTextStatus, ManualUpload
+import pymupdf
+
+from src.abstract_sources import doi_value
+from src.fulltext_sources import FullTextFetcher, FullTextResult, FullTextStatus, ManualUpload, _pymupdf_lock
 from src.jev_adapter import DEFAULT_MODEL
+from src.reference_lookup import title_similarity
+from src.reference_metadata import _ARXIV_RE, _DOI_RE
 from src.schemas import EvidenceBasis
 from src.stage_two_evidence import LegacyEvidenceProvider
 from src.stage_two_inputs import CitationCase, EvidenceSnapshot, PreparedReference, fingerprint, snapshot_binding
@@ -111,6 +116,30 @@ class ConvertedUpload:
     name: str
     digest: str
     fulltext: FullTextResult
+    title_candidates: tuple[str, ...]
+    dois: tuple[str, ...]
+    arxiv_ids: tuple[str, ...]
+
+
+def _first_page_identity(data):
+    """Collect visible title candidates and identifiers without inspecting later pages."""
+    try:
+        with _pymupdf_lock(), pymupdf.open(stream=data, filetype="pdf") as pdf:
+            text = pdf[0].get_text()[:30_000]
+    except (ValueError, RuntimeError, IndexError):
+        return (), (), ()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    end = next((index for index, line in enumerate(lines) if re.fullmatch(
+        r"(?:\d+\.?\s+)?(?:references|bibliography|works cited)", line.casefold())), len(lines))
+    opening = lines[:min(end, 60)]
+    titles = tuple(dict.fromkeys(
+        " ".join(opening[start:start + length])
+        for start in range(len(opening)) for length in range(1, min(4, len(opening) - start) + 1)
+    ))
+    first_page = "\n".join(lines[:end])
+    dois = tuple(sorted({doi_value(match[1]) for match in _DOI_RE.finditer(first_page)} - {""}))
+    arxiv_ids = tuple(sorted({match["id"].casefold() for match in _ARXIV_RE.finditer(first_page)}))
+    return titles, dois, arxiv_ids
 
 
 def inspect_pdf(name, data):
@@ -120,17 +149,21 @@ def inspect_pdf(name, data):
         result = FullTextResult(FullTextStatus.CONVERT_FAILED, note="檔案須為 50 MB 以下的有效 PDF。")
     else:
         result = ManualUpload(name, data).fetch_with(FullTextFetcher())
-    return ConvertedUpload(name, identifier, result)
+    return ConvertedUpload(name, identifier, result, *(_first_page_identity(data) if result.ok else ((), (), ())))
 
 
 def _matches(upload, snapshot):
-    if not upload.fulltext.ok:
-        return False
     reference = _read_reference(snapshot)
-    # The PDF converter inserts block comments before the title. The shared
-    # matcher expects the first visible line; selection receives the original.
-    text = re.sub(r"^<!--[ \t]*block_\d+[ \t]*-->[ \t]*$", "", upload.fulltext.markdown, flags=re.M)
-    return reference.identity_state == "checked" and _matches_front_matter(text, reference)
+    if not upload.fulltext.ok or reference.identity_state != "checked" or not upload.title_candidates:
+        return False
+    # Ambiguous first-page identifiers require a different copy for this comparison.
+    if ((reference.doi and len(upload.dois) != 1) or
+            (reference.arxiv_id and len(upload.arxiv_ids) != 1)):
+        return False
+    title = max(upload.title_candidates, key=lambda candidate: title_similarity(candidate, reference.title))
+    identifiers = [f"DOI: {doi}" for doi in upload.dois if reference.doi]
+    identifiers.extend(f"arXiv:{item}" for item in upload.arxiv_ids if reference.arxiv_id)
+    return _matches_front_matter("\n".join([title, *identifiers]), reference)
 
 
 def matching_references(batch, upload):
@@ -228,7 +261,8 @@ def run_comparison(root, batch, group_ids, plan, *, simulated, transport=None, a
     if not simulated and (batch.report["preparation"]["simulated"] or not batch.actual_model
                           or batch.actual_model == DEFAULT_MODEL):
         raise ValueError("原批次沒有可核對的實際模型版本，僅能離線演練。")
-    manifest = {"schema_version": "jev-lab-supplement.v1", "frozen_report_sha256": batch.digest,
+    manifest = {"schema_version": "jev-lab-supplement.v1", "pdf_identity_protocol": 2,
+                "frozen_report_sha256": batch.digest,
                 "simulated": simulated, "expected_model": batch.actual_model, "allow_existing": allow_existing,
                 "files": files, "evidence_ids": sorted([*key, ev["evidence_id"]] for key, ev in replacement.items())}
     path = root / "supplements" / fingerprint(manifest)[:24]

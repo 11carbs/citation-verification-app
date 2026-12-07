@@ -130,6 +130,23 @@ def test_wrong_identifier_even_if_filename_and_title_match(tmp_path):
     assert not inspect_pdf("fake.pdf", b"not really PDF").fulltext.ok
 
 
+def test_first_page_title_can_follow_a_header_and_wrap(tmp_path):
+    _, _, batch, _ = create_batch(tmp_path)
+    name = "arbitrary.pdf"
+    split_title = "Publisher masthead\nOrchard Pollination\nMethods"
+    terms = ("Orchard pollination by honeybees increased harvests.",)
+    good = inspect_pdf(name, source_pdf(split_title, "DOI: 10.1234/original1", terms))
+    assert [ref for _, ref in matching_references(batch, good)] == ["ref_n_1"]
+    with pymupdf.open(stream=source_pdf(split_title, "DOI: 10.1234/different", terms), filetype="pdf") as pdf:
+        pdf.new_page().insert_text((65, 80), "References\nhttps://doi.org/10.1234/original1")
+        wrong = inspect_pdf(name, pdf.tobytes())
+    assert not matching_references(batch, wrong)
+    with pymupdf.open(stream=source_pdf(split_title, "DOI: 10.1234/different", terms), filetype="pdf") as pdf:
+        pdf[0].insert_text((65, 630), "References\nhttps://doi.org/10.1234/original1")
+        cited_on_first_page = inspect_pdf(name, pdf.tobytes())
+    assert not matching_references(batch, cited_on_first_page)
+
+
 def test_fulltext_preserved_by_default_and_duplicates_rejected(tmp_path):
     _, _, batch, _ = create_batch(tmp_path)
     ref = next(key for key in batch.references if key[1] == "ref_n_2")
