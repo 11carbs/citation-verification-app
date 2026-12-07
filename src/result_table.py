@@ -68,9 +68,12 @@ def build_result_rows(results: list[dict], variant: str,
         if outcome is None:
             continue
         reference = row.get("reference") or {}
+        model = row.get("model_result") or {}
+        api = model.get("api") or {}
+        direct = variant == "llm-direct"
         rows.append({
             "判斷結果": outcome.category,
-            "分數": "" if outcome.score is None else f"{outcome.score:.2f}",
+            "分數": "" if outcome.score is None else (str(outcome.score) if direct else f"{outcome.score:.2f}"),
             "依據": outcome.basis if outcome.category != UNVERIFIABLE else "",
             "原因": outcome.reason,
             "引用句": case.get("claim_text", ""),
@@ -83,6 +86,14 @@ def build_result_rows(results: list[dict], variant: str,
             "pair_id": pair_id,
             "ref_id": case.get("ref_id", ""),
             "status": outcome.status,
+            **({
+                "模型分類": outcome.label, "錯誤詳情": row.get("error") or "",
+                "實際送出篇名": (model.get("input") or {}).get("title", ""),
+                "請求模型": api.get("requested_model"), "回傳模型": api.get("returned_model"),
+                "請求識別碼": api.get("request_id"), "耗時秒數": api.get("elapsed_seconds"),
+                "費用美元": api.get("cost_usd"), "費用來源": api.get("cost_basis"),
+                "重用既有請求": api.get("reused", False) if api else "",
+            } if direct else {}),
         })
     return rows
 
@@ -96,10 +107,12 @@ def filter_rows(rows: list[dict], category: str | None) -> list[dict]:
 def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     """utf-8-sig，Excel 開中文不會變亂碼。"""
     buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=list(COLUMNS), extrasaction="ignore")
+    extra = tuple(dict.fromkeys(key for row in rows for key in row if key not in COLUMNS))
+    columns = COLUMNS + extra
+    writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow({name: row.get(name, "") for name in COLUMNS})
+        writer.writerow({name: row.get(name, "") for name in columns})
     return buffer.getvalue().encode("utf-8-sig")
 
 

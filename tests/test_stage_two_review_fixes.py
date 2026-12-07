@@ -88,20 +88,21 @@ def test_c01_crossref_confirms_doi_but_identifies_other_work_before_q1(tmp_path)
     ))
     item = InputCase(CASE)
     with closing(Checkpoint(tmp_path, spec([item]))) as checkpoint:
-        StageTwoRunner(checkpoint, provider, None).run_case(item, VARIANTS)
+        StageTwoRunner(checkpoint, provider, StageTwoModels(simulated_transport)).run_case(item, VARIANTS)
         assert checkpoint.read(CASE.key, "reference")["reference"]["identity_status"] == "title_disagreement"
         assert checkpoint.read(CASE.key, "jev-v1")["label"] is None
-        assert not checkpoint.calls()
+        assert [call["step"] for call in checkpoint.calls()] == ["llm-direct"]
 
 
-def test_known_content_conflict_stops_before_q2_and_holds_b(tmp_path):
+def test_known_content_conflict_stops_before_q2_and_preserves_b(tmp_path):
     item = InputCase(CASE)
     provider = SimpleNamespace(prepare=lambda case: REFERENCE,
                                retrieve=lambda case, ref: replace(EVIDENCE, source_identity="doi:10.5555/other"))
     with closing(Checkpoint(tmp_path, spec([item]))) as checkpoint:
         StageTwoRunner(checkpoint, provider, StageTwoModels(simulated_transport)).run_case(item, VARIANTS)
-        assert [call["step"] for call in checkpoint.calls()] == ["q1"]
-        assert all(checkpoint.read(CASE.key, name)["status"] == "identity_conflict" for name in VARIANTS)
+        assert [call["step"] for call in checkpoint.calls()] == ["llm-direct", "q1"]
+        assert checkpoint.read(CASE.key, "llm-direct")["status"] == "completed"
+        assert all(checkpoint.read(CASE.key, name)["status"] == "identity_conflict" for name in VARIANTS if name != "llm-direct")
         assert not checkpoint.read(CASE.key, "evidence")["evidence"]["text"]
 
 
@@ -197,9 +198,10 @@ def test_h03_frozen_requires_pin_and_integrity_against_original_input(tmp_path):
     unchecked = read_inputs([path])[0]
     assert unchecked.reference.identity_state == "unchecked" and not unchecked.admitted_snapshot
     with closing(Checkpoint(tmp_path, spec([unchecked], simulated=False))) as checkpoint:
-        StageTwoRunner(checkpoint, None, None).run_case(unchecked, VARIANTS)
+        StageTwoRunner(checkpoint, None, StageTwoModels(simulated_transport)).run_case(unchecked, VARIANTS)
         assert checkpoint.read(CASE.key, "jev-v1")["status"] == "snapshot_unverified"
-        assert not checkpoint.calls()
+        assert checkpoint.read(CASE.key, "llm-direct")["status"] == "completed"
+        assert [call["step"] for call in checkpoint.calls()] == ["llm-direct"]
     assert read_inputs([path], trusted_evidence=pins)[0].admitted_snapshot
     record["evidence"]["text"] = "Changed the evidence."
     with pytest.raises(ValueError, match="指紋"):
@@ -303,7 +305,7 @@ def test_h02_shared_phase_and_cost_arithmetic():
     assert shared["actual_batch_api_cost"]["known_usd"] == pytest.approx(.018)
     assert shared["methods"]["jev-v1"]["attributed_api_cost"]["known_usd"] == pytest.approx(.010)
     assert shared["methods"]["jev-v1"]["attributed_phase_seconds"] == 20
-    assert shared["methods"]["llm-direct"]["attributed_phase_seconds"] == 3
+    assert shared["methods"]["llm-direct"]["attributed_phase_seconds"] == 2
     assert shared["methods"]["jev-v1"]["independent_wall_seconds"] is None
     assert shared["source_stage_seconds"]["abstract_fallback_seconds"] == 3
 

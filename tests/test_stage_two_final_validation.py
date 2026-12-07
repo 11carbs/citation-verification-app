@@ -26,7 +26,7 @@ REF = PreparedReference(TITLE, identity_status="arxiv_id", arxiv_id="2301.12345v
 TEXT = "The study used masked training in all its experiments."
 
 
-def test_resume_invalidates_historical_b_if_jev_later_finds_conflict(tmp_path):
+def test_resume_preserves_b_if_jev_later_finds_evidence_conflict(tmp_path):
     inputs = [InputCase(CASE)]
     manifest = make_manifest(inputs, VARIANTS, seed=1, documents=None, per_document=None,
                              jev_model="fixture", llm_model="fixture", simulated=True)
@@ -41,18 +41,20 @@ def test_resume_invalidates_historical_b_if_jev_later_finds_conflict(tmp_path):
         runner.run_case(inputs[0], VARIANTS)
         runner.run_case(inputs[0], VARIANTS)
         record = checkpoint.read(CASE.key, "llm-direct")
-        assert record["status"] == "identity_conflict" and record["label"] is None
-        assert record["superseded_model_result"] == original and record["model_result"] is None
+        assert record["status"] == "completed" and record["label"] == "uncertain"
+        assert record["model_result"] == original
+        assert checkpoint.read(CASE.key, "jev-v1")["status"] == "identity_conflict"
         assert [call["step"] for call in checkpoint.calls()] == ["llm-direct", "q1"]
         export_results(tmp_path, inputs, manifest, checkpoint)
     run = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     gold = {("full_source", *CASE.key, ""): {"reviewed": True, "human_label": "supported"}}
     metrics, _ = evaluate(run, gold)
-    assert metrics["full_source"]["llm-direct"]["common_three_way"]["evaluated"] == 0
+    assert metrics["full_source"]["llm-direct"]["common_three_way"]["evaluated"] == 1
     with (tmp_path / "results.csv").open(encoding="utf-8-sig", newline="") as handle:
         rows = {row["variant"]: row for row in csv.DictReader(handle)}
-    assert rows["llm-direct"]["status"] == "identity_conflict"
-    assert rows["llm-direct"]["label"] == rows["llm-direct"]["score"] == ""
+    assert rows["llm-direct"]["status"] == "completed"
+    assert rows["llm-direct"]["label"] == "uncertain"
+    assert rows["llm-direct"]["score"] == "0.55"
 
 
 def _provider(full):

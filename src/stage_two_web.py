@@ -4,6 +4,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
+from uuid import uuid4
 import sqlite3
 import time
 
@@ -16,7 +17,8 @@ from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, title
 from src.reference_metadata import extract_reference_metadata
 from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
-from src.stage_two_inputs import _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
+from src.stage_two_inputs import CitationCase, InputCase, _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
+from src.schemas import ReferenceMatchStatus
 from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels
 from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_results, make_manifest
 
@@ -67,7 +69,7 @@ def _matches_front_matter(markdown, reference):
 
 def run_web_review(bundle, variants, limit, output_root, config, *, simulated, upload=None,
                    retry_errors=False, progress=None, request_cap=None, fulltext_cache=True,
-                   workers=1):
+                   workers=1, direct_cache=None, retry_direct_errors=None):
     """Run a local batch from a validated bundle; retain output across page reruns.
 
     ``workers`` 是同時處理幾筆配對。預設 1 等於原本的逐筆序列執行；大於 1 時
@@ -85,6 +87,15 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
         raise ValueError("沒有可顯示的引用配對。")
     ready = [item for item in items if item.case.match_status == "matched"][:limit]
     selected = ready + [item for item in items if item.case.match_status != "matched"]
+    return run_review_items(selected, variants, limit, output_root, config, simulated=simulated,
+                            upload=upload, retry_errors=retry_errors, progress=progress,
+                            request_cap=request_cap, fulltext_cache=fulltext_cache, workers=workers, direct_cache=direct_cache,
+                            retry_direct_errors=retry_direct_errors)
+
+
+def run_review_items(selected, variants, limit, output_root, config, *, simulated, upload=None,
+                     retry_errors=False, progress=None, request_cap=None, fulltext_cache=True,
+                     workers=1, direct_cache=None, retry_direct_errors=None):
     manual = []
     if upload:
         ref_id, file = upload
@@ -122,6 +133,8 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
                 http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, cooldowns=cooldowns,
                                     request_source="stage-two-local-ui"),
             ), upload)
+    if tuple(variants) == ("llm-direct",):
+        provider_factory = lambda: None
     models = StageTwoModels(transport)
     with closing(sqlite3.connect(output / ".run-lock.sqlite3", timeout=0)) as lock:
         try:
@@ -130,7 +143,9 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
             if error.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise ValueError("同一批次正在查核。") from error
             raise ValueError("無法寫入本機查核進度。請確認資料夾權限及路徑長度。") from error
-        with closing(Checkpoint(output, manifest)) as checkpoint:
+        cache_path = Path(direct_cache) if direct_cache else Path(output_root) / "direct-requests.sqlite3"
+        with closing(Checkpoint(output, manifest, direct_cache=cache_path)) as checkpoint:
+            checkpoint.retry_direct_errors = retry_direct_errors
             start = time.monotonic()
             saved = checkpoint.saved_steps()
             reason = ""
@@ -159,6 +174,34 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
                 checkpoint.add_session(time.monotonic() - start, saved)
                 export_results(output, selected, manifest, checkpoint, paused_reason=reason)
         return json.loads((output / "results.json").read_text("utf-8")), (output / "results.csv").read_bytes()
+
+
+def run_pasted_direct(pairs, output_root, config, *, simulated, direct_cache=None, retry_errors=False):
+    document = fingerprint([(p.pair_id, p.claim_text, p.ref_raw, p.match_status.value) for p in pairs])
+    items = [
+        InputCase(CitationCase(
+            document, p.pair_id, p.ref_id or f"ref_{p.ref_number}", p.pair_id,
+            p.claim_group_id or p.pair_id, p.claim_text, p.citation_marker, p.ref_raw,
+            match_status="matched" if p.match_status is ReferenceMatchStatus.MATCHED else "missing_reference",
+            error_message=p.error_message,
+        ))
+        for p in pairs
+    ]
+    if not items:
+        return {}
+    result, _ = run_review_items(items, ("llm-direct",), len(items), output_root, config,
+                                 simulated=simulated, direct_cache=direct_cache, retry_errors=retry_errors)
+    return {row["case"]["pair_id"]: row for row in result["results"]}
+
+
+def direct_cache_path(session_state, query_params):
+    token = session_state.get("direct_review_token") or query_params.get("direct_review")
+    if not isinstance(token, str) or len(token) != 32 or any(char not in "0123456789abcdef" for char in token):
+        token = uuid4().hex
+    session_state["direct_review_token"] = token
+    if query_params.get("direct_review") != token:
+        query_params["direct_review"] = token
+    return Path("output") / "method-b" / token / "direct-requests.sqlite3"
 
 
 def checked_replay(raw, bundle):
@@ -190,9 +233,15 @@ def checked_replay(raw, bundle):
     if not selected:
         raise ValueError("這份結果與目前論文沒有可識別的相同配對。")
     calls = [call for call in payload["api_calls"] if (call.get("document_id"), call.get("pair_id")) in expected]
+    same_scope = all((case.get("document_id"), case.get("pair_id")) in expected for case in payload["cases"])
+    same_scope = same_scope and len(calls) == len(payload["api_calls"]) and len(selected) == len(payload["results"])
+    summary = dict(payload.get("summary") or {}) if same_scope else {}
+    summary.update(saved_results=len(selected), api=cost_summary(calls), replayed=True,
+                   direct_requests_unconfirmed=sum(row.get("variant") == "llm-direct"
+                                                   and row.get("status") == "request_unknown" for row in selected))
     return {
         **payload, "results": selected,
-        "summary": {"saved_results": len(selected), "api": cost_summary(calls), "replayed": True},
+        "summary": summary,
         "cases": [case for case in payload.get("cases", []) if (case.get("document_id"), case.get("pair_id")) in expected],
         "stages": [stage for stage in payload.get("stages", [])
                    if (stage.get("document_id"), stage.get("pair_id")) in expected],
