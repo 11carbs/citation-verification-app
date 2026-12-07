@@ -44,8 +44,17 @@ def _load_catalog(path):
     if not path.is_file():
         return initial
     items = json.loads(path.read_text(encoding="utf-8"))
-    return [initial[0], *(Group(**{**item, "fields": tuple(item["fields"])}) for item in items
-                          if item["id"] != BASELINE_ID)]
+    presets = {group.id: group for group in initial}
+    groups = [initial[0]]
+    for item in items:
+        group_id = item["id"]
+        if group_id == BASELINE_ID or (group_id == "preset-v1" and not item["prompt"].strip()):
+            continue
+        if group_id in presets and item["prompt"] == "":
+            groups.append(presets[group_id])
+        else:
+            groups.append(Group(**{**item, "fields": tuple(item["fields"])}))
+    return groups
 
 
 def _save_catalog(path, groups):

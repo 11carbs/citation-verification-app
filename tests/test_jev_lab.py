@@ -6,8 +6,9 @@ import json
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from jev_lab.comparison import with_comparison
 from jev_lab.config import Group, defaults
-from jev_lab.exports import group_csv, json_bytes
+from jev_lab.exports import group_csv, group_json, json_bytes
 from jev_lab.offline import DemoProvider, demo_transport
 from jev_lab.runner import Lab, formal_provider
 from src.schemas import EvidenceBasis
@@ -161,3 +162,28 @@ def test_experiment_page_pdf_offline(tmp_path, monkeypatch):
     assert [row["label"] for row in outcome["results"]] == ["uncertain", "uncertain"]
     assert outcome["summary"]["api"]["model_calls"] == 3
     assert len(app.get("download_button")) == 5
+
+
+def test_locard_presets_and_binary_reporting(tmp_path):
+    groups = defaults()
+    assert len(groups) == 9
+    assert [g.kind for g in groups] == ["noul", "noul", "choice", "noul", "choice",
+                                         "noul", "choice", "choice", "choice"]
+    assert [len(g.fields) for g in groups] == [4, 4, 4, 2, 2, 2, 2, 2, 2]
+    assert all((g.lower, g.upper, g.confidence_min) == (.4, .7, 0) for g in groups)
+    assert list(groups[7].criteria) == ["correct", "suspected_error"]
+    assert list(groups[8].criteria) == ["acceptable", "major_error"]
+    lab = Lab(tmp_path, multi_bundle(), simulated=True)
+    report = with_comparison(lab.run(groups, 1, demo_transport, DemoProvider()))
+    first = {row["group_id"]: row for row in report["results"] if row["status"] == "completed"}
+    assert first["jev-v1"]["label"] == "uncertain"
+    assert first["jev-v1"]["three_class"] == "minor_error"
+    assert first["jev-v1"]["strict_binary"] == "suspected_error"
+    assert first["jev-v1"]["lenient_binary"] == "acceptable"
+    assert first["preset-v8"]["three_class"] is None and first["preset-v8"]["lenient_binary"] is None
+    assert first["preset-v9"]["three_class"] is None and first["preset-v9"]["strict_binary"] is None
+    metrics = json.loads(group_json(report, "preset-v8"))["comparison"]["groups"][0]["metrics"]
+    assert len(metrics) == 1 and metrics[0]["metric"] == "strict_binary"
+    assert (metrics[0]["judged"], metrics[0]["not_judged"]) == (1, 3)
+    parsed = list(csv.DictReader(StringIO(group_csv(report, "preset-v8").decode("utf-8-sig"))))
+    assert len(parsed) == 4 and parsed[0]["strict_binary"] == "correct"

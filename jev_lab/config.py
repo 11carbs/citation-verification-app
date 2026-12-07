@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 import math
 
 from src.stage_two_models import prompt_manifest
+from jev_lab import presets
 
 
 BASELINE_ID = "jev-v1"
@@ -51,9 +52,22 @@ class Group:
 
 
 def defaults():
+    two = ("claim", "evidence")
     return [
-        Group(BASELINE_ID, "正式 jev-v1（唯讀基準）", prompt_manifest()[BASELINE_ID]["instructions"]),
-        *(Group(f"preset-v{i}", f"V{i}") for i in range(1, 10)),
+        Group(BASELINE_ID, "V1 正式 jev-v1（唯讀基準）", prompt_manifest()[BASELINE_ID]["instructions"]),
+        Group("preset-v2", "V2 極簡 Noul", presets.MINIMAL_NOUL),
+        Group("preset-v3", "V3 極簡 Choice", presets.MINIMAL_CHOICE, "choice",
+              criteria=dict(presets.MINIMAL_CRITERIA)),
+        Group("preset-v4", "V4 極簡 Noul，減少輸入", presets.MINIMAL_NOUL, fields=two),
+        Group("preset-v5", "V5 極簡 Choice，減少輸入", presets.MINIMAL_CHOICE, "choice", two,
+              dict(presets.MINIMAL_CRITERIA)),
+        Group("preset-v6", "V6 改良 Noul", presets.IMPROVED_NOUL, fields=two),
+        Group("preset-v7", "V7 詳細規範 Choice", presets.DETAILED_CHOICE, "choice", two,
+              dict(presets.DETAILED_CRITERIA)),
+        Group("preset-v8", "V8 直接嚴格二分類", presets.BINARY_CHOICE, "choice", two,
+              dict(presets.STRICT_CRITERIA)),
+        Group("preset-v9", "V9 直接寬鬆二分類", presets.BINARY_CHOICE, "choice", two,
+              dict(presets.LENIENT_CRITERIA)),
     ]
 
 

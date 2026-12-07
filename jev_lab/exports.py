@@ -12,29 +12,40 @@ def group_json(report, group_id):
     rows = [row for row in report["results"] if row["group_id"] == group_id]
     traces = {(row["model_result"].get("api") or {}).get("trace_id")
               for row in rows if row["model_result"]}
-    return json_bytes({
+    scoped = {
         **report,
         "settings": [group for group in report["settings"] if group["id"] == group_id],
         "results": rows,
         "api_calls": [call for call in report["api_calls"]
                       if call["step"] == "q1" or call["trace_id"] in traces],
         "summary": {**report["summary"], "scope": "batch"},
-    })
+    }
+    if comparison := report.get("comparison"):
+        scoped["comparison"] = {**comparison, "groups": [
+            group for group in comparison["groups"] if group["group_id"] == group_id
+        ]}
+    return json_bytes(scoped)
 
 
 def group_csv(report, group_id):
-    settings = next(g for g in report["settings"] if g["id"] == group_id)
+    return results_csv(report, group_id)
+
+
+def results_csv(report, group_id=None):
+    settings = {group["id"]: group for group in report["settings"]}
     fields = ("document_id", "pair_id", "ref_id", "group_id", "group_name", "kind", "status",
               "reason", "preparation_note", "original_claim", "claim", "citation_marker",
               "reference_title", "evidence_id", "evidence_basis", "q1_choice", "label",
               "request_key", "request_id", "native_label", "raw_score", "score", "probabilities",
               "confidence", "actual_input", "settings", "requested_model", "returned_model",
               "cost_usd", "elapsed_seconds", "simulated")
+    if "comparison" in report:
+        fields += ("three_class", "strict_binary", "lenient_binary")
     output = StringIO(newline="")
     writer = csv.DictWriter(output, fields)
     writer.writeheader()
     for row in report["results"]:
-        if row["group_id"] != group_id:
+        if group_id is not None and row["group_id"] != group_id:
             continue
         model = row["model_result"] or {}
         api = model.get("api") or {}
@@ -44,7 +55,7 @@ def group_csv(report, group_id):
         for key in ("requested_model", "returned_model", "cost_usd", "elapsed_seconds"):
             entry[key] = api.get(key)
         for key, value in (("actual_input", model.get("input")), ("probabilities", model.get("probabilities")),
-                           ("settings", settings)):
+                           ("settings", settings[row["group_id"]])):
             entry[key] = json.dumps(value, ensure_ascii=False) if value is not None else ""
         entry["simulated"] = report["preparation"]["simulated"]
         # Keep CSV cells containing uploaded or model-supplied text inert in spreadsheets.
