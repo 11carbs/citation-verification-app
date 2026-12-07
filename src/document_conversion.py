@@ -229,7 +229,14 @@ def _order_pdf_page(blocks: list[DocumentBlock], page_width: float) -> list[Docu
     left = [block for block in blocks if block.bbox and block.bbox[2] < middle + 15]
     right = [block for block in blocks if block not in left and block.bbox
              and block.bbox[0] > middle - 15]
-    if len(left) < 3 or len(right) < 3:
+    # A bibliography's last page can have a full left column and only two
+    # right-hand blocks.  Requiring three blocks on both sides interleaves
+    # the columns by y-coordinate, attaching [20]'s continuation to [3].
+    numbered = lambda items: sum(len(re.findall(r"(?m)^\[\d{1,3}\]\s", block.markdown))
+                                 for block in items)
+    asymmetric_bibliography = (len(left) >= 3 and len(right) >= 1
+                              and numbered(left) >= 2 and numbered(right) >= 1)
+    if len(left) < 3 or (len(right) < 3 and not asymmetric_bibliography):
         return by_reading_line(blocks)
     first_y = min(block.bbox[1] for block in left + right)
     leading = [block for block in blocks if block not in left + right and block.bbox

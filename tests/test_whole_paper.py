@@ -17,6 +17,31 @@ def test_pdf_reference_line_fragments_join_after_entry_boundary_is_known():
     )
 
 
+def test_pdf_left_column_claim_continues_below_right_column_diagram():
+    blocks = (
+        DocumentBlock("left", "Representative systems model ledgers and apply", "page:1/block:1", 1,
+                      (49, 660, 300, 719)),
+        DocumentBlock("diagram", "transactions potentially linked to a fraud", "page:1/block:2", 1,
+                      (329, 215, 380, 224)),
+        DocumentBlock("figure", "Fig. 1. Framework", "page:1/block:3", 1,
+                      (337, 300, 538, 308)),
+        DocumentBlock("right", "graph traversal, temporal partitioning, or heuristic propagation [4]–[7].",
+                      "page:1/block:4", 1, (312, 334, 563, 464)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2, (49, 100, 250, 120)),
+        *(DocumentBlock(f"ref{i}", f'[{i}] A. Author, "Source {i}," 2024.',
+                        f"page:2/block:{i}", 2, (49, 130 + i * 20, 300, 145 + i * 20))
+          for i in range(4, 8)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "doc_test", "paper.pdf", "pdf", "", blocks, (), "test"))
+    assert len(result.pairs) == 4
+    assert all(pair.claim_text.startswith("Representative systems model")
+               for pair in result.pairs)
+    assert all("graph traversal, temporal partitioning, or heuristic propagation" in pair.claim_text
+               for pair in result.pairs)
+    assert all("transactions potentially linked" not in pair.claim_text for pair in result.pairs)
+
+
 def test_numeric_citations_match_only_cited_refs_and_expand_range():
     paper = """# Study
 

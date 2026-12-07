@@ -265,10 +265,11 @@ def _split_claim_segments(text: str) -> list[str]:
             before = paragraph[start : boundary.start()]
             after = paragraph[boundary.end() : boundary.end() + 1]
             last_word = before.rsplit(" ", 1)[-1].rstrip(".").lower()
+            section_label = bool(re.match(r"[a-z]\)\s+[A-Z]", paragraph[boundary.end():]))
             if (
                 last_word in _ABBREVIATIONS
                 or (len(last_word) == 1 and last_word.isalpha())
-                or after.islower()
+                or (after.islower() and not section_label)
                 or after == "["
             ):
                 continue

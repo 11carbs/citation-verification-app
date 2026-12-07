@@ -10,6 +10,18 @@ from src.document_handoff import CitationHandoff, ReferenceCandidate
 from src.whole_paper import extract_whole_paper
 
 
+def test_pdf_asymmetric_final_bibliography_page_keeps_columns_separate():
+    blocks = [
+        DocumentBlock("l1", '[3] A. Three, "Third title," 2024.', "page:9/block:1", 9, (50, 100, 295, 130)),
+        DocumentBlock("l2", '[4] B. Four, "Fourth title," 2024.', "page:9/block:2", 9, (50, 150, 295, 180)),
+        DocumentBlock("l3", '[20] C. Twenty, "Twentieth title," 2024.', "page:9/block:3", 9, (50, 220, 295, 250)),
+        DocumentBlock("r1", "continued title and venue.", "page:9/block:4", 9, (315, 100, 560, 130)),
+        DocumentBlock("r2", '[21] D. Twentyone, "Twenty-first title," 2024.', "page:9/block:5", 9, (315, 150, 560, 180)),
+    ]
+    assert [block.block_id for block in _order_pdf_page(blocks, 612)] == [
+        "l1", "l2", "l3", "r1", "r2"]
+
+
 def test_pdf_soft_hyphens_join_words_but_keep_real_compounds():
     blocks = [DocumentBlock(
         "b1", "The ci-\ntations can dis-\ntort findings. An af-\nfecting result. "
