@@ -1,0 +1,55 @@
+"""Downloads keep each pair identifiable across all experiment configurations."""
+import csv
+from io import StringIO
+import json
+
+
+def json_bytes(value):
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+
+def group_json(report, group_id):
+    rows = [row for row in report["results"] if row["group_id"] == group_id]
+    traces = {(row["model_result"].get("api") or {}).get("trace_id")
+              for row in rows if row["model_result"]}
+    return json_bytes({
+        **report,
+        "settings": [group for group in report["settings"] if group["id"] == group_id],
+        "results": rows,
+        "api_calls": [call for call in report["api_calls"]
+                      if call["step"] == "q1" or call["trace_id"] in traces],
+        "summary": {**report["summary"], "scope": "batch"},
+    })
+
+
+def group_csv(report, group_id):
+    settings = next(g for g in report["settings"] if g["id"] == group_id)
+    fields = ("document_id", "pair_id", "ref_id", "group_id", "group_name", "kind", "status",
+              "reason", "preparation_note", "original_claim", "claim", "citation_marker",
+              "reference_title", "evidence_id", "evidence_basis", "q1_choice", "label",
+              "request_key", "request_id", "native_label", "raw_score", "score", "probabilities",
+              "confidence", "actual_input", "settings", "requested_model", "returned_model",
+              "cost_usd", "elapsed_seconds", "simulated")
+    output = StringIO(newline="")
+    writer = csv.DictWriter(output, fields)
+    writer.writeheader()
+    for row in report["results"]:
+        if row["group_id"] != group_id:
+            continue
+        model = row["model_result"] or {}
+        api = model.get("api") or {}
+        entry = {key: row.get(key) for key in fields}
+        for key in ("raw_score", "score", "native_label", "confidence"):
+            entry[key] = model.get(key)
+        for key in ("requested_model", "returned_model", "cost_usd", "elapsed_seconds"):
+            entry[key] = api.get(key)
+        for key, value in (("actual_input", model.get("input")), ("probabilities", model.get("probabilities")),
+                           ("settings", settings)):
+            entry[key] = json.dumps(value, ensure_ascii=False) if value is not None else ""
+        entry["simulated"] = report["preparation"]["simulated"]
+        # Keep CSV cells containing uploaded or model-supplied text inert in spreadsheets.
+        writer.writerow({
+            key: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+            else value for key, value in entry.items()
+        })
+    return output.getvalue().encode("utf-8-sig")
