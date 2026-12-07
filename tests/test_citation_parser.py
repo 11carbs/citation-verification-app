@@ -12,6 +12,15 @@ def test_extracts_single_citation() -> None:
     assert extract_citation_numbers("Researchers should adopt the standard [79].") == [79]
 
 
+def test_lowercase_section_label_does_not_extend_previous_cited_claim():
+    text = ("The execution layer uses a ReAct agent [18], but does not require one. "
+            "c) The Evaluative Core: Validates the output [19].")
+    assert [claim.claim_text for claim in extract_claim_citations(text)] == [
+        "The execution layer uses a ReAct agent [18], but does not require one.",
+        "c) The Evaluative Core: Validates the output [19].",
+    ]
+
+
 def test_extracts_adjacent_multiple_citations_in_order() -> None:
     text = "Existing solutions use W3C [47], [107], [109], [110] standards."
     assert extract_citation_numbers(text) == [47, 107, 109, 110]

@@ -249,6 +249,40 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                     line = _Line(cleaned, line.block_id, line.locator, line.line_number,
                                  line.page, line.bbox)
             current.append(line)
+    # A figure can occupy the top of the right column while a sentence at the
+    # bottom of the left column resumes below it.  Join that continuation
+    # before considering the next page; otherwise a lower-case fragment such
+    # as "graph traversal ... [4]–[7]" becomes a claim with no subject.
+    remove: set[int] = set()
+    for index, paragraph in enumerate(paragraphs):
+        last = paragraph.lines[-1]
+        if (last.page is None or last.bbox is None or last.bbox[3] < 680
+                or last.bbox[0] >= 200 or re.search(r"[.!?。！？]\s*$", paragraph.text)):
+            continue
+        continuation = next((j for j in range(index + 1, len(paragraphs))
+                             if j not in remove
+                             and paragraphs[j].lines[0].page == last.page
+                             and paragraphs[j].lines[0].bbox
+                             and paragraphs[j].lines[0].bbox[0] >= last.bbox[0] + 150
+                             # Diagram labels also sit in the right column and
+                             # can start with a lower-case word.  A prose
+                             # continuation must occupy a column-sized block.
+                             and (paragraphs[j].lines[0].bbox[2]
+                                  - paragraphs[j].lines[0].bbox[0]) >= 160
+                             and paragraphs[j].lines[0].bbox[1] < last.bbox[1] - 10
+                             and len(paragraphs[j].text) > 20
+                             and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)), None)
+        if continuation is None:
+            continue
+        merged_lines = paragraph.lines + paragraphs[continuation].lines
+        paragraphs[index] = _Paragraph(
+            paragraph.text + " " + paragraphs[continuation].text,
+            tuple(dict.fromkeys(line.block_id for line in merged_lines)),
+            _locations(list(merged_lines)), merged_lines,
+        )
+        remove.add(continuation)
+    paragraphs = [paragraph for index, paragraph in enumerate(paragraphs) if index not in remove]
+
     # In two-column PDFs a sentence may resume on the next page after a
     # figure/table.  Bridge only a clear grammatical continuation; retain
     # both pages in the source locations.
