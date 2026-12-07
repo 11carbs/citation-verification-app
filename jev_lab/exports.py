@@ -64,3 +64,33 @@ def results_csv(report, group_id=None):
             else value for key, value in entry.items()
         })
     return output.getvalue().encode("utf-8-sig")
+
+
+def comparison_csv(report):
+    output = StringIO(newline="")
+    fields = ["document_id", "pair_id", "ref_id", "group_id", "claim", "reference_title",
+              "status", "reason", "classification_changed", "coverage_improved", "simulated", "q1_choice"]
+    details = ["input", "evidence", "source", "source_url", "source_basis", "label", "status",
+               "raw_score", "score", "confidence", "probabilities"]
+    columns = fields + [f"{side}_{detail}" for side in ("before", "after") for detail in details]
+    writer = csv.DictWriter(output, columns)
+    writer.writeheader()
+    for record in report["results"]:
+        row = {key: record.get(key) for key in fields}
+        row["simulated"] = report["simulated"]
+        row["q1_choice"] = (record["q1"] or {}).get("choice")
+        for side in ("before", "after"):
+            result = record[side]
+            snapshot = record["evidence_" + side] or {}
+            model = result.get("model_result") or {}
+            state = model.get("input") or {}
+            row.update({side + "_" + key: model.get(key) for key in ("raw_score", "score", "confidence")})
+            row.update({side + "_" + key: result.get(key) for key in ("label", "status")})
+            row.update({f"{side}_input": json.dumps(state, ensure_ascii=False) if state else "",
+                        f"{side}_evidence": state.get("evidence"), f"{side}_source": snapshot.get("source"),
+                        f"{side}_source_url": snapshot.get("url"), f"{side}_source_basis": snapshot.get("basis"),
+                        f"{side}_probabilities": json.dumps(model["probabilities"], ensure_ascii=False)
+                        if model.get("probabilities") is not None else ""})
+        writer.writerow({key: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+                         else value for key, value in row.items()})
+    return output.getvalue().encode("utf-8-sig")

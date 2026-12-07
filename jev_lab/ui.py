@@ -20,6 +20,7 @@ from jev_lab.config import BASELINE_ID, INPUT_FIELDS, Group, defaults
 from jev_lab.exports import group_csv, group_json, json_bytes
 from jev_lab.offline import DemoProvider, demo_transport
 from jev_lab.runner import Lab, live_components
+from jev_lab.supplement_ui import render_supplement
 
 
 FIELD_NAMES = {
@@ -179,8 +180,11 @@ def _downloads(report):
 def render():
     st.set_page_config(page_title="Jev 實驗", layout="wide")
     st.title("Jev Q2 實驗")
-    st.caption("上傳一份待查核論文。每筆引用的 Q1 與證據先保存一次，再交給所選組別各自執行 Q2。")
     root = _folder()
+    if st.radio("實驗工作", ["原始 Q2 實驗", "全文補傳比較"], horizontal=True, key="lab_workspace") == "全文補傳比較":
+        render_supplement(root, _model_config)
+        return
+    st.caption("上傳一份待查核論文。每筆引用的 Q1 與證據先保存一次，再交給所選組別各自執行 Q2。")
     path = root / "groups.json"
     groups = _load_catalog(path)
     if message := st.session_state.pop("lab_catalog_message", ""):

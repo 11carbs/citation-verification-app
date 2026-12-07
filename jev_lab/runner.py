@@ -159,6 +159,42 @@ def _settings(groups, limit):
     return groups, {group.id: group.question() for group in groups}
 
 
+@contextmanager
+def lab_checkpoint(path, manifest):
+    with closing(sqlite3.connect(path / "lab-lock.sqlite3", timeout=0)) as lock:
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            raise ValueError("這批實驗正在執行，請等候完成。") from error
+        with closing(Checkpoint(path, manifest)) as checkpoint:
+            yield checkpoint
+
+
+def run_lab_q2(cp, requests, key, group, question, state, transport, *, expected_model=None):
+    step = _step(group, state, question)
+    cached = (cp.read(key, step) or {}).get("model_result")
+    if cached and not _retryable(cached):
+        return
+    request_key = fingerprint([key, step])
+    _, prior = requests.peek(request_key)
+    owned, response = requests.reserve(request_key, retry_errors=_retryable(prior))
+    if owned:
+        try:
+            response = _audited_judgment(transport, group, question, state)
+        except BudgetExhausted:
+            requests.finish(request_key, None)
+            raise
+        attempts = (response.get("api") or {}).get("attempts") or []
+        if response["status"] == "api_error" and attempts and attempts[-1].get("http_status") is None:
+            response["status"] = "request_unknown"
+        if (response["status"] == "completed" and expected_model
+                and response["api"].get("returned_model") != expected_model):
+            response.update(status="model_mismatch", error="回傳模型與原批次不同，保留原判定。")
+        requests.finish(request_key, response)
+    if response is not None:
+        cp.write(key, step, {"model_result": response})
+
+
 class Lab:
     def __init__(self, root: Path, bundle: dict, *, simulated: bool):
         self.items = _from_batch(bundle)
@@ -173,41 +209,12 @@ class Lab:
         self.path = root / fingerprint(self.manifest)[:24]
         self.path.mkdir(parents=True, exist_ok=True)
 
-    @contextmanager
     def _checkpoint(self):
-        with closing(sqlite3.connect(self.path / "lab-lock.sqlite3", timeout=0)) as lock:
-            try:
-                lock.execute("BEGIN EXCLUSIVE")
-            except sqlite3.OperationalError as error:
-                raise ValueError("這批實驗正在執行，請等候完成。") from error
-            with closing(Checkpoint(self.path, self.manifest)) as checkpoint:
-                yield checkpoint
+        return lab_checkpoint(self.path, self.manifest)
 
     def _selected(self, limit):
         ready = (item for item in self.items if item.case.match_status == "matched")
         return {item.case.key for item in list(ready)[:limit]}
-
-    def _run_q2(self, cp, requests, key, group, question, state, transport):
-        step = _step(group, state, question)
-        cached = (cp.read(key, step) or {}).get("model_result")
-        if cached and not _retryable(cached):
-            return
-        request_key = fingerprint([key, step])
-        _, prior = requests.peek(request_key)
-        owned, response = requests.reserve(request_key, retry_errors=_retryable(prior))
-        if owned:
-            try:
-                response = _audited_judgment(transport, group, question, state)
-            except BudgetExhausted:
-                requests.finish(request_key, None)
-                raise
-            attempts = (response.get("api") or {}).get("attempts") or []
-            if (response["status"] == "api_error" and attempts
-                    and attempts[-1].get("http_status") is None):
-                response["status"] = "request_unknown"
-            requests.finish(request_key, response)
-        if response is not None:
-            cp.write(key, step, {"model_result": response})
 
     def run(self, groups, limit, transport, provider, *, progress=None):
         groups, questions = _settings(groups, limit)
@@ -231,7 +238,7 @@ class Lab:
                     if _eligible_status(row) == "pending_q2":
                         state = _state(row)
                         for group in groups:
-                            self._run_q2(cp, requests, key, group, questions[group.id], state, transport_call)
+                            run_lab_q2(cp, requests, key, group, questions[group.id], state, transport_call)
                             if getattr(transport, "pause_reason", ""):
                                 raise BudgetExhausted(transport.pause_reason)
                     if progress:
