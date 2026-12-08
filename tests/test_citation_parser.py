@@ -5,7 +5,15 @@ from src.citation_parser import (
     extract_citation_groups,
     extract_citation_numbers,
     extract_claim_citations,
+    split_claim_segments,
 )
+
+
+def test_pdf_lost_space_before_contrast_still_separates_cited_claims():
+    text = "Early work failed [6].In contrast, later work improved [13]."
+    assert split_claim_segments(text) == [
+        "Early work failed [6].", "In contrast, later work improved [13].",
+    ]
 
 
 def test_extracts_single_citation() -> None:

@@ -208,7 +208,8 @@ class StageTwoRunner:
         pending = []
         for variant in variants:
             cached = self.checkpoint.read(case.key, variant)
-            if cached is None or (self.retry_api_errors and cached["status"] == "api_error"):
+            if (cached is None or cached["status"] == "q1_stopped"
+                    or (self.retry_api_errors and cached["status"] == "api_error")):
                 pending.append(variant)
         if not pending:
             return
@@ -387,10 +388,9 @@ class StageTwoRunner:
             for variant in variants:
                 self._record(item, variant, reference, q1=q1, status="api_error", error=q1.get("error", ""))
             return
-        if q1["choice"] == "unrelated":
-            for variant in variants:
-                self._record(item, variant, reference, q1=q1, status="q1_stopped", label="unsupported")
-            return
+        # Title relevance is a screening hint, not evidence of contradiction.
+        # Even an "unrelated" title must pass through evidence retrieval: a
+        # false negative here would otherwise become an unsupported verdict.
         evidence = self._evidence(item, reference)
         if evidence.basis == EvidenceBasis.UNAVAILABLE:
             if evidence.identity_status in CONFLICT_STATUSES:
