@@ -106,17 +106,30 @@ def test_all_variants_use_one_q1_and_one_frozen_evidence_and_b_receives_only_tit
     checkpoint.close()
 
 
-def test_q1_rejection_skips_content_and_q2_but_method_b_remains_independent(tmp_path):
+def test_q1_unrelated_still_checks_evidence_before_any_verdict(tmp_path):
     inputs, events = [InputCase(CASE)], []
     checkpoint = Checkpoint(tmp_path, manifest(inputs))
     runner = StageTwoRunner(
         checkpoint, RecordingProvider(events), StageTwoModels(RecordingTransport(events, unrelated=True)),
     )
     runner.run_case(inputs[0], VARIANTS)
-    assert events == ["llm", "prepare", "title_relevance"]
-    assert all(checkpoint.read(CASE.key, name)["status"] == "q1_stopped" for name in VARIANTS[:3])
-    assert checkpoint.read(CASE.key, VARIANTS[0])["label"] == "unsupported"
-    assert checkpoint.read(CASE.key, VARIANTS[0])["model_result"] is None
+    assert events == ["llm", "prepare", "title_relevance", "retrieve", *["citation_support"] * 3]
+    assert all(checkpoint.read(CASE.key, name)["status"] == "completed" for name in VARIANTS[:3])
+    assert checkpoint.read(CASE.key, VARIANTS[0])["q1"]["choice"] == "unrelated"
+    checkpoint.close()
+
+
+def test_old_q1_stopped_checkpoint_is_rechecked_with_evidence(tmp_path):
+    inputs, events = [InputCase(CASE)], []
+    checkpoint = Checkpoint(tmp_path, manifest(inputs))
+    checkpoint.write(CASE.key, "q1", {"status": "completed", "choice": "unrelated"})
+    checkpoint.write(CASE.key, "jev-v1", {"status": "q1_stopped", "label": "unsupported"})
+    runner = StageTwoRunner(
+        checkpoint, RecordingProvider(events), StageTwoModels(RecordingTransport(events)),
+    )
+    runner.run_case(inputs[0], ("jev-v1",))
+    assert events == ["prepare", "retrieve", "citation_support"]
+    assert checkpoint.read(CASE.key, "jev-v1")["status"] == "completed"
     checkpoint.close()
 
 

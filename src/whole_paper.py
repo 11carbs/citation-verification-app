@@ -145,6 +145,12 @@ _SECTION_HEADING = re.compile(
     rf"^(?:#{{1,6}}\s*)?(?:\d+(?:\.\d+)*[.)]?\s+)?(?:{_SECTION_NAME})\s*[:：]?\s*$",
     re.I,
 )
+_LETTERED_PDF_HEADING = re.compile(r"^[A-Z]\.\s+[A-Z][A-Z0-9 /&()\-]{4,90}$")
+_PDF_SPACED_NUMERIC = re.compile(
+    r"\[(?P<body>\d+(?:\s*[-–—]\s*\d+)?"
+    r"(?:\s*[,;]\s*\d+(?:\s*[-–—]\s*\d+)?)*"
+    r"\s+\d+(?:\s*[-–—]\s*\d+)?)\]"
+)
 _INLINE_SECTION_LABEL = re.compile(
     rf"^(?:{_SECTION_NAME})\s*[:：]\s+(?=\S)", re.I,
 )
@@ -218,7 +224,9 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     paragraphs: list[_Paragraph] = []
     current: list[_Line] = []
     for original in [*lines, _Line("", "", "", 0, None, None)]:
-        heading = bool(_SECTION_HEADING.fullmatch(original.text.strip()))
+        heading = bool(_SECTION_HEADING.fullmatch(original.text.strip())
+                       or (original.page is not None
+                           and _LETTERED_PDF_HEADING.fullmatch(original.text.strip())))
         previous = current[-1] if current else None
         bridge_blocks = bool(
             previous and original.text.strip() and not heading
@@ -659,7 +667,8 @@ def _parse_note_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]
 
 
 def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
-              allow_bracket_numeric: bool = True) -> tuple[list[_Mention], list[str], list[str]]:
+              allow_bracket_numeric: bool = True,
+              repair_pdf_numeric_gap: bool = False) -> tuple[list[_Mention], list[str], list[str]]:
     found: list[_Mention] = []
     seen: set[tuple] = set()
     duplicates: list[str] = []
@@ -692,6 +701,21 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
     for group in numeric_groups:
         for number in group.numbers:
             add(_Mention(group.marker, start=group.start, number=number))
+    if repair_pdf_numeric_gap and allow_bracket_numeric:
+        for match in _PDF_SPACED_NUMERIC.finditer(segment):
+            # A PDF can lose a comma inside a list, e.g. [2-4, 6 13].
+            # Keep the original marker and offsets for source tracing.
+            body = match["body"]
+            if not re.search(r"[-–—,;]", body):
+                continue
+            repaired = re.sub(r"(?<=\d)\s+(?=\d)", ", ", body)
+            try:
+                groups = extract_citation_groups("[" + repaired + "]")
+            except CitationParseError:
+                continue
+            for group in groups:
+                for number in group.numbers:
+                    add(_Mention(match.group(), start=match.start(), number=number))
     for match in _SUPERSCRIPT.finditer(segment):
         before = segment[:match.start()].rstrip()
         if re.search(r"(?:^|\W)[A-Za-z]$", before):
@@ -863,7 +887,13 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                 segment, allow_parenthesized_numeric=parenthesized_numeric_references,
                 allow_bracket_numeric=(not references or any(
                     ref.ref_id.startswith("ref_n_") for ref in references)),
+                repair_pdf_numeric_gap=document.source_format == "pdf",
             )
+            if document.source_format == "pdf" and _PDF_SPACED_NUMERIC.search(segment):
+                issues.append(ExtractionIssue(
+                    "REPAIRED_PDF_CITATION_SEPARATOR",
+                    "PDF 引用清單疑似缺少逗號；已依空白分開數字，請核對原文標記。",
+                ))
             numeric = [mention for mention in mentions if mention.number is not None]
             if len(numeric) == 1:
                 linked = _candidates(numeric[0], references)

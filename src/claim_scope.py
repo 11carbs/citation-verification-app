@@ -27,7 +27,9 @@ import re
 
 # 子句邊界：逗號後面接空白（可帶 and／as well as），或分號後面接空白。
 # 句號不算邊界——引用句本身就是一個句子，切到句號等於沒切。
-_BOUNDARY = re.compile(r",\s+(?:and\s+|as\s+well\s+as\s+)?|;\s+")
+_BOUNDARY = re.compile(
+    r",\s+(?:(?:and|but|whereas|while)\s+|as\s+well\s+as\s+)?|;\s+"
+)
 _CITATION_BEFORE_BOUNDARY = re.compile(
     r"(?:\[\d+(?:\s*[,;–—-]\s*\d+)*\]|\([^)]*\b(?:19|20)\d{2}[a-z]?\))\s*$",
     re.I,

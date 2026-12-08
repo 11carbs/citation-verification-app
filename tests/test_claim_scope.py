@@ -32,6 +32,15 @@ def test_each_marker_gets_the_clause_it_is_attached_to():
         "augmenting with an external memory (Liang et al., 2023)")
 
 
+def test_contrasting_cited_clauses_get_separate_claims():
+    sentence = ("Early models were limited (Brown et al., 2020), but recent "
+                "models improved throughput (Dao, 2023).")
+    assert scope_for_marker(sentence, "(Brown et al., 2020)") == (
+        "Early models were limited (Brown et al., 2020)")
+    assert scope_for_marker(sentence, "(Dao, 2023)") == (
+        "recent models improved throughput (Dao, 2023)")
+
+
 def test_the_commas_inside_a_citation_marker_are_not_treated_as_clause_boundaries():
     """標記自己就含有逗號與分號，不先蓋掉就會切進標記裡面。"""
     first = scope_for_marker(SENTENCE, "(Press et al., 2022; Chen et al., 2023)")

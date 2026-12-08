@@ -872,3 +872,34 @@ def test_distant_narrative_author_year_and_explicit_number_are_one_pair():
     assert result.pairs[0].citation_marker == "[72]"
     assert result.pairs[0].reference.ref_id == "ref_n_72"
     assert any(issue.code == "CITATION_YEAR_MISMATCH" for issue in result.issues)
+
+
+def test_pdf_missing_comma_in_numeric_list_keeps_original_marker_and_five_sources():
+    blocks = (
+        DocumentBlock("body", "Existing systems [2-4, 6 13] face unresolved challenges.",
+                      "page:1/block:1", 1, (40, 100, 500, 130)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2, (40, 60, 200, 75)),
+        *(DocumentBlock(f"ref{n}", f"[{n}] Author, Source {n}.",
+                        f"page:2/block:{n+1}", 2, (40, 100+n*20, 400, 110+n*20))
+          for n in (2, 3, 4, 6, 13)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "study.pdf", "pdf", "", blocks, (), "test"))
+    assert [pair.reference.ref_id for pair in result.pairs] == [
+        "ref_n_2", "ref_n_3", "ref_n_4", "ref_n_6", "ref_n_13",
+    ]
+    assert all(pair.citation_marker == "[2-4, 6 13]" for pair in result.pairs)
+    assert any(issue.code == "REPAIRED_PDF_CITATION_SEPARATOR" for issue in result.issues)
+
+
+def test_lettered_pdf_section_heading_does_not_enter_cited_claim():
+    blocks = (
+        DocumentBlock("body", "A. FUNCTIONALITY COMPARISON\nWe compare four systems [2].",
+                      "page:1/block:1", 1, (40, 100, 500, 140)),
+        DocumentBlock("heading", "References", "page:2/block:1", 2, (40, 60, 200, 75)),
+        DocumentBlock("ref", "[2] Author, A source.", "page:2/block:2", 2,
+                      (40, 100, 400, 120)),
+    )
+    result = extract_whole_paper(ConvertedDocument(
+        "test", "study.pdf", "pdf", "", blocks, (), "test"))
+    assert result.pairs[0].claim_text == "We compare four systems [2]."
