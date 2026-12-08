@@ -3,7 +3,7 @@
 from io import BytesIO
 
 from src.document_conversion import ConvertedDocument, DocumentBlock, convert_document, convert_pasted_paper
-from src.whole_paper import _Line, _join_reference_lines, _repair_pdf_reference_url_gaps, extract_whole_paper
+from src.whole_paper import _Line, _join_reference_lines, _paragraphs, _repair_pdf_reference_url_gaps, extract_whole_paper
 
 
 def test_pdf_reference_line_fragments_join_after_entry_boundary_is_known():
@@ -903,3 +903,23 @@ def test_lettered_pdf_section_heading_does_not_enter_cited_claim():
     result = extract_whole_paper(ConvertedDocument(
         "test", "study.pdf", "pdf", "", blocks, (), "test"))
     assert result.pairs[0].claim_text == "We compare four systems [2]."
+
+
+def test_pdf_right_column_rejoins_hyphenated_name_at_left_column_bottom():
+    lines = [
+        _Line("The implementation uses Py-", "left", "page:1/block:1", 1,
+              1, (36, 690, 270, 729)),
+        _Line("Cryptodome [29] for encryption.", "right", "page:1/block:2", 2,
+              1, (298, 60, 539, 110)),
+    ]
+    assert _paragraphs(lines)[0].text == "The implementation uses PyCryptodome [29] for encryption."
+
+
+def test_pdf_next_page_left_column_rejoins_short_named_list_item():
+    lines = [
+        _Line("The systems include Scheme [2] and", "right", "page:1/block:1", 1,
+              1, (298, 690, 539, 729)),
+        _Line("Scheme [13].", "left", "page:2/block:1", 2,
+              2, (36, 60, 150, 75)),
+    ]
+    assert _paragraphs(lines)[0].text == "The systems include Scheme [2] and Scheme [13]."

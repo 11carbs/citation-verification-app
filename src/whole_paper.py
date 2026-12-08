@@ -279,12 +279,22 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                                   - paragraphs[j].lines[0].bbox[0]) >= 160
                              and paragraphs[j].lines[0].bbox[1] < last.bbox[1] - 10
                              and len(paragraphs[j].text) > 20
-                             and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)), None)
+                             and (re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)
+                                  or (paragraph.text.endswith("-")
+                                      and re.match(r"^[A-Za-zÀ-ÖØ-öø-ÿ]", paragraphs[j].text)))), None)
         if continuation is None:
             continue
         merged_lines = paragraph.lines + paragraphs[continuation].lines
+        next_text = paragraphs[continuation].text
+        if paragraph.text.endswith("-"):
+            left = re.search(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)-$", paragraph.text)
+            right = re.match(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)", next_text)
+            keep = bool(left and right and _pdf_keep_hyphen(left[1], right[1], set()))
+            combined = paragraph.text + next_text if keep else paragraph.text[:-1] + next_text
+        else:
+            combined = paragraph.text + " " + next_text
         paragraphs[index] = _Paragraph(
-            paragraph.text + " " + paragraphs[continuation].text,
+            combined,
             tuple(dict.fromkeys(line.block_id for line in merged_lines)),
             _locations(list(merged_lines)), merged_lines,
         )
@@ -314,8 +324,13 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                                  paragraphs[j].lines[0].bbox
                                  and paragraphs[j].lines[0].bbox[1] < 140
                                  and abs(paragraphs[j].lines[0].bbox[0] - last.bbox[0]) < 35))
-                             and len(paragraphs[j].text) > 20
-                             and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)), None)
+                             and (len(paragraphs[j].text) > 20
+                                  and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)
+                                  or (grammatical and last.bbox[0] >= 200
+                                      and paragraphs[j].lines[0].bbox
+                                      and paragraphs[j].lines[0].bbox[0] < 190
+                                      and paragraphs[j].lines[0].bbox[1] < 140
+                                      and re.match(r"^[A-Z][a-z]+\s+\[\d+\]", paragraphs[j].text)))), None)
         if continuation is None:
             continue
         merged_lines = paragraph.lines + paragraphs[continuation].lines

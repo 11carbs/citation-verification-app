@@ -53,7 +53,9 @@ _BRACKET_GROUP_RE = re.compile(
     r"(?:\s*[,;]\s*\d+(?:\s*[-–—]\s*\d+)?)*"
     r")\s*\]"
 )
-_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?。！？])\s+")
+_SENTENCE_BOUNDARY_RE = re.compile(
+    r"(?<=[.!?。！？])(?:\s+|(?=(?:In contrast|Conversely|However)\b))"
+)
 _CITED_CLAUSE_BOUNDARY_RE = re.compile(
     r"(?<=\])\s*(?:,\s+(?:while|whereas)\s+|,?\s+(?P<and>and)\s+|;\s+)", re.I,
 )
