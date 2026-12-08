@@ -207,7 +207,8 @@ class AnalysisRow:
 
     def _method_a_evidence_record(self) -> str:
         judgment, reference = self.judgment, self.reference
-        if judgment is None or judgment.raw_support_score is None or reference is None:
+        if judgment is None or reference is None or (
+                judgment.raw_support_score is None and judgment.fulltext_retrieval is None):
             return ""
         abstract_used = judgment.evidence_basis is EvidenceBasis.ABSTRACT
         record = {
@@ -220,6 +221,10 @@ class AnalysisRow:
         }
         if judgment.support_source_title:
             record["verified_source_title"] = judgment.support_source_title
+        if judgment.fulltext_retrieval is not None:
+            record["fulltext_retrieval"] = judgment.fulltext_retrieval
+            if judgment.evidence_basis is EvidenceBasis.FULL_TEXT:
+                record["evidence"] = judgment.fulltext_retrieval["evidence"]
         if judgment.evidence_excerpt_status:
             record["excerpt_check"] = {
                 "status": judgment.evidence_excerpt_status,

@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from src.adapters import (
+    EvidencePreparationError,
     JevJudgmentResult,
     JudgmentStatus,
     ReferenceLookupResult,
@@ -118,6 +119,7 @@ class OpenRouterJevAdapter:
         *,
         lookup_abstract: Callable[[], ReferenceLookupResult] | None = None,
         evidence_text: str = "",
+        prepare_evidence: Callable[[], str] | None = None,
         evidence_basis: EvidenceBasis | None = None,
     ) -> JevJudgmentResult:
         """``evidence_basis`` 有值時，adapter 不再自己去查，直接用給進來的證據評分。
@@ -148,6 +150,12 @@ class OpenRouterJevAdapter:
 
         if judgment.title_choice is TitleRelevance.UNRELATED:
             return replace(judgment, status=JudgmentStatus.STOPPED)
+
+        if prepare_evidence is not None:
+            try:
+                evidence_text = prepare_evidence()
+            except EvidencePreparationError as error:
+                return replace(judgment, status=JudgmentStatus.EVIDENCE_UNAVAILABLE, error_message=str(error))
 
         if evidence_basis is not None:
             # 證據已經由呼叫端備好，不再查一次。能不能評分只看有沒有文字，

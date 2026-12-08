@@ -10,6 +10,7 @@ import time
 
 from src.abstract_sources import doi_value
 from src.fulltext_sources import FullTextCache, ManualUpload
+from src.hybrid_retrieval import HybridRetriever
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.parallel_review import run_cases_concurrently
@@ -26,8 +27,8 @@ from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_r
 class UploadEvidenceProvider(LegacyEvidenceProvider):
     """Accept manual files only when front matter binds them to the chosen bibliography."""
 
-    def __init__(self, resolver, upload):
-        super().__init__(resolver)
+    def __init__(self, resolver, upload, *, retriever=None, private_scope=""):
+        super().__init__(resolver, retriever=retriever, private_scope=private_scope)
         self.upload = upload
 
     def _fetch_fulltext(self, meta, case, reference):
@@ -49,7 +50,8 @@ class UploadEvidenceProvider(LegacyEvidenceProvider):
 
 def _matches_front_matter(markdown, reference):
     # Require the opening title and the cited identifier in the same front matter.
-    lines = markdown.lstrip().splitlines()
+    lines = [line for line in markdown.lstrip().splitlines()
+             if line.strip() and not line.lstrip().startswith("<!--")]
     if not lines or not reference.title:
         return False
     first = lines[0].lstrip("#").strip()
@@ -123,6 +125,8 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
         # Crossref、arXiv、Semantic Scholar 走共用的 ScholarRequestSchedule，本來
         # 就有共用冷卻；這個 dict 管的是其餘站台（OpenAlex、Europe PMC 等）。
         cooldowns: dict[str, float] = {}
+        retriever = HybridRetriever(transport)
+        private_scope = str(Path(direct_cache).parent.resolve()) if direct_cache else str(output.resolve())
 
         def provider_factory():
             # 每條執行緒一個 provider：連線、節流與請求紀錄都不共用，審計欄位
@@ -132,7 +136,7 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
                 cache=cache,
                 http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, cooldowns=cooldowns,
                                     request_source="stage-two-local-ui"),
-            ), upload)
+            ), upload, retriever=retriever, private_scope=private_scope)
     if tuple(variants) == ("llm-direct",):
         provider_factory = lambda: None
     models = StageTwoModels(transport)

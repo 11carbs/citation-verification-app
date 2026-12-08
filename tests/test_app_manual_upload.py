@@ -223,6 +223,8 @@ class JevStub:
         }
         monkeypatch.setattr("src.jev_adapter.urlopen", self.open)
         monkeypatch.setattr("src.stage_two_models.urlopen", self.open_method_b)
+        monkeypatch.setattr("src.stage_two_models.OpenRouterTransport._open_retrieval",
+                            lambda _transport, request: self.open_retrieval(request))
 
     def open(self, request, *, timeout):
         import json
@@ -240,6 +242,13 @@ class JevStub:
         body = {"model": payload["model"], "id": f"call-{len(self.states)}",
                 "answers": {question_id: answer}}
         return BytesIO(json.dumps(body).encode("utf-8"))
+
+    def open_retrieval(self, request):
+        import json
+        from src.hybrid_retrieval import simulated_retrieval_transport
+
+        payload = simulated_retrieval_transport(request.full_url, json.loads(request.data)).payload
+        return 200, json.dumps(payload).encode("utf-8")
 
     def open_method_b(self, request, *, timeout):
         import json

@@ -14,6 +14,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+import requests
+from urllib3.exceptions import HTTPError as PooledHTTPError
+
 from src.jev_adapter import (
     DECISIONS_URL, DEFAULT_MODEL, Decision, DecisionError, _probability, _read_title_decision,
     _SUPPORT_QUESTION, _SUPPORT_WITH_SOURCE_IDENTITY, _TITLE_QUESTION,
@@ -25,6 +28,8 @@ from src.stage_two_inputs import audit_json
 
 VARIANTS = ("jev-v1", "jev-v2", "jev-v3", "llm-direct")
 MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024
+EMBED_URL = "https://openrouter.ai/api/v1/embeddings"
+RERANK_URL = "https://openrouter.ai/api/v1/rerank"
 COMMON_LABELS = ("supported", "uncertain", "unsupported")
 FOUR_TO_COMMON = {
     "fully_supported": "supported",
@@ -144,6 +149,19 @@ class OpenRouterTransport:
         # 同時處理多筆配對時，請求間隔、剩餘額度與暫停原因都是共用狀態。
         # 真正的等待（sleep）與送出都在鎖外面，否則並行就被鎖成序列。
         self._lock = threading.Lock()
+        self._retrieval_thread = threading.local()
+
+    def _open_retrieval(self, request):
+        """Reuse the HTTPS connection within each existing review worker."""
+        session = getattr(self._retrieval_thread, "session", None)
+        if session is None:
+            session = self._retrieval_thread.session = requests.Session()
+        with session.post(request.full_url, data=request.data, headers=dict(request.header_items()),
+                          stream=True, timeout=40, allow_redirects=False) as response:
+            status = response.status_code
+            if not 200 <= status < 300:
+                raise HTTPError(request.full_url, status, "", response.headers, None)
+            return status, response.raw.read(MAX_API_RESPONSE_BYTES + 1, decode_content=True)
 
     @property
     def pause_reason(self) -> str:
@@ -190,12 +208,15 @@ class OpenRouterTransport:
             status = None
             payload = {}
             try:
-                with urlopen(request, timeout=40) as response:
-                    status = getattr(response, "status", 200)
-                    document = response.read(MAX_API_RESPONSE_BYTES + 1)
-                    if len(document) > MAX_API_RESPONSE_BYTES:
-                        raise ValueError("Response size limit")
-                    payload = json.loads(document)
+                if endpoint in {EMBED_URL, RERANK_URL}:
+                    status, document = self._open_retrieval(request)
+                else:
+                    with urlopen(request, timeout=40) as response:
+                        status = getattr(response, "status", 200)
+                        document = response.read(MAX_API_RESPONSE_BYTES + 1)
+                if len(document) > MAX_API_RESPONSE_BYTES:
+                    raise ValueError("Response size limit")
+                payload = json.loads(document)
                 if not isinstance(payload, dict):
                     payload = {}
                     raise ValueError("Not an object")
@@ -206,7 +227,7 @@ class OpenRouterTransport:
                     retry_delay = _retry_seconds(exc.headers.get("Retry-After", "") if exc.headers else "", attempt)
                 exc.close()
                 error = f"OpenRouter HTTP {status}"
-            except (OSError, HTTPException):
+            except (OSError, HTTPException, PooledHTTPError):
                 # No automatic replay of a billable call when no HTTP status is known.
                 error = "OpenRouter 連線失敗或逾時，請求結果不明"
             except (ValueError, TypeError, RecursionError):

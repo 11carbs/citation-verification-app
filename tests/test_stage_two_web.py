@@ -380,7 +380,7 @@ def test_every_worker_shares_the_same_429_cooldown(tmp_path, monkeypatch):
     class OfflineProvider:
         """站在 UploadEvidenceProvider 的位置，完全不連網。"""
 
-        def __init__(self, resolver, upload):
+        def __init__(self, resolver, upload, *, retriever, private_scope):
             pass
 
         def prepare(self, case):

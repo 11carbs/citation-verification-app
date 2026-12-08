@@ -595,7 +595,38 @@ def _pymupdf_markdown(data: bytes, name: str) -> tuple[str, str]:
         return "", error.args[0] if error.args else "ConversionError"
     except Exception as error:  # 轉檔層的例外型別沒有公開保證，不可以逃到呼叫端
         return "", type(error).__name__
-    return _strip_running_footers(document.markdown or ""), ""
+    # Preserve source locations and mark geometrically adjacent text. Retrieval
+    # still requires a linguistic continuation before joining the blocks.
+    markdown = document.markdown or ""
+    markers = {}
+    previous = None
+    for block in getattr(document, "blocks", ()):
+        if not block.page:
+            previous = None
+            continue
+        marker = f"<!-- {block.block_id} page:{block.page}"
+        box = getattr(block, "bbox", None)
+        before = getattr(previous, "bbox", None)
+        if box and before:
+            aligned = abs(box[0] - before[0]) <= 18
+            same_column = min(box[2], before[2]) - max(box[0], before[0]) >= 40
+            continuous = (aligned and same_column and block.page == previous.page
+                          and -2 <= box[1] - before[3] <= 14)
+            # Across a page break, permit only a hyphenated continuation in
+            # the same horizontal alignment, never a column or heading jump.
+            if block.page == previous.page + 1:
+                continuous = (aligned and same_column and box[1] < before[1]
+                              and previous.markdown.rstrip().endswith("-"))
+            marker += f" flow:{int(continuous)}"
+        markers[block.block_id] = marker + " -->"
+        previous = block
+    if markers:
+        markdown = re.sub(
+            r"<!-- (block_\d+) -->",
+            lambda match: markers.get(match[1], match[0]),
+            markdown,
+        )
+    return _strip_running_footers(markdown), ""
 
 
 def _strip_running_footers(markdown: str) -> str:

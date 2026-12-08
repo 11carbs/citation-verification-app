@@ -101,7 +101,10 @@ def _identifier_conflicts(expected: ReferenceMetadata, candidate: ReferenceMetad
 class LegacyEvidenceProvider:
     """Use existing services while keeping source IDs and Q1 separate from downloads."""
 
-    def __init__(self, resolver: EvidenceResolver, cache: StageTwoFullTextCache | None = None) -> None:
+    def __init__(self, resolver: EvidenceResolver, cache: StageTwoFullTextCache | None = None, *,
+                 retriever=None, private_scope: str = "") -> None:
+        self.retriever = retriever
+        self.private_scope = private_scope
         self.resolver = resolver
         self.cache = cache
         self._references: dict[tuple, PreparedReference] = {}
@@ -250,7 +253,7 @@ class LegacyEvidenceProvider:
                 self.cache.put(key, result)
         return result
 
-    def retrieve(self, case: CitationCase, reference: PreparedReference) -> EvidenceSnapshot:
+    def retrieve(self, case: CitationCase, reference: PreparedReference, *, audit=None) -> EvidenceSnapshot:
         meta = _metadata(reference)
         requested_version = _requested_arxiv_version(case)
         fetcher = self.resolver.fulltext
@@ -299,19 +302,36 @@ class LegacyEvidenceProvider:
             notes.append("全文超出檢索字數上限，嘗試摘要")
         elif full.ok:
             start = time.monotonic()
-            selected = find_evidence(case.claim_text, full.markdown, source_label=EvidenceBasis.FULL_TEXT.value)
+            if self.retriever is None:
+                selected = find_evidence(case.claim_text, full.markdown, source_label=EvidenceBasis.FULL_TEXT.value)
+                retrieval_status = selected.status.name.lower()
+                passages = tuple({"section": p.section, "text": p.text} for p in selected.passages)
+                text = "\n\n".join(p.text for p in selected.passages)
+            else:
+                scope = self.private_scope or case.document_id
+                selected = self.retriever.retrieve(case.claim_text, full.markdown,
+                                                   title=reference.title,
+                                                   scope=scope if full.source == "manual_upload" else "",
+                                                   audit=audit)
+                retrieval_status, text, passages = selected.status, selected.text, selected.locations
+                timing.update(selected.timing)
+                base["cache_hits"].update(selected.cache_hits)
+                base["retrieval"] = {**selected.details, "api_calls": selected.api_calls}
             timing["passage_retrieval_seconds"] = time.monotonic() - start
-            retrieval_status = selected.status.name.lower()
             if selected.note:
                 notes.append(selected.note)
-            # Weak hits still reach Q2. A warning string alone is not a source passage.
-            text = "\n\n".join(p.text for p in selected.passages)
+            if retrieval_status == "hybrid_retrieval_error":
+                return EvidenceSnapshot(
+                    EvidenceBasis.UNAVAILABLE, url=full_url, source=full.source,
+                    converter=full.converter, identity_status=linked,
+                    retrieval_status=retrieval_status, note="；".join(notes),
+                    acquisition="manual_upload" if full.source == "manual_upload" else "live_fulltext", **base,
+                )
             if text and len(text) <= MAX_EVIDENCE_CHARS:
                 counted_as = linked
                 if requested_version and (not full.resolved_url or full_relation != "matched"):
                     counted_as = "source_version_unverified"
                     notes.append("全文未提供足以核對 arXiv 版次的最終來源資訊")
-                passages = tuple({"section": p.section, "text": p.text} for p in selected.passages)
                 return EvidenceSnapshot(
                     EvidenceBasis.FULL_TEXT, text,
                     full.source, full_url, passages, retrieval_status=retrieval_status,

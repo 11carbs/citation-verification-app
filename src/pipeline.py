@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from src.adapters import (
+    EvidencePreparationError,
     JevAdapter,
     JevJudgmentResult,
     JudgmentStatus,
@@ -33,6 +34,8 @@ def run_method_a_pipeline(
     *,
     prepare_reference: Callable[[CitationPair], ReferenceLookupResult] | None = None,
     evidence_resolver: EvidenceResolver | None = None,
+    fulltext_retriever=None,
+    retrieval_scope: str = "",
 ) -> list[AnalysisRow]:
     """Read local metadata first and defer every abstract lookup until Q1 passes.
 
@@ -53,7 +56,9 @@ def run_method_a_pipeline(
             judgment = JevJudgmentResult(status=JudgmentStatus.BATCH_STOPPED, error_message=batch_error)
         else:
             if evidence_resolver is not None:
-                reference, judgment = _judge_with_evidence(pair, evidence_resolver, jev_adapter)
+                reference, judgment = _judge_with_evidence(
+                    pair, evidence_resolver, jev_adapter, fulltext_retriever, retrieval_scope,
+                )
             else:
                 reference, judgment = _judge_pair(
                     pair, reference_adapter, jev_adapter, prepare_reference,
@@ -90,6 +95,8 @@ def _judge_with_evidence(
     pair: CitationPair,
     resolver: EvidenceResolver,
     jev_adapter: JevAdapter,
+    fulltext_retriever=None,
+    retrieval_scope: str = "",
 ) -> tuple[ReferenceLookupResult, JevJudgmentResult]:
     """先取證、再判定。取證失敗不可以變成判斷結果。"""
 
@@ -122,6 +129,30 @@ def _judge_with_evidence(
         return reference, judgment
     reference = _with_evidence_provenance(reference, evidence)
     try:
+        if evidence.basis is EvidenceBasis.FULL_TEXT and fulltext_retriever is not None:
+            result = None
+
+            def prepare_evidence():
+                nonlocal result
+                result = fulltext_retriever.retrieve(
+                    pair.claim_text, evidence.text,
+                    title=reference.title,
+                    scope=retrieval_scope if evidence.source == "manual_upload" else "",
+                )
+                if result.status == "hybrid_retrieval_error":
+                    raise EvidencePreparationError(result.note)
+                return result.text
+
+            judgment = jev_adapter.judge(
+                pair, reference, prepare_evidence=prepare_evidence, evidence_basis=evidence.basis,
+            )
+            if result is not None:
+                judgment = replace(judgment, fulltext_retrieval={
+                    **result.details, "status": result.status, "locations": result.locations,
+                    "timing": result.timing, "cache_hits": result.cache_hits, "api_calls": result.api_calls,
+                    "evidence": result.text, "note": result.note,
+                })
+            return reference, judgment
         selected = select_evidence(
             pair.claim_text, evidence.text, source_label=evidence.basis.value,
         )

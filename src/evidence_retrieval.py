@@ -208,19 +208,11 @@ def find_evidence(claim: str, source_markdown: str, *, top_k: int = DEFAULT_TOP_
     whole = _normalize_quote(source_markdown)
     unmatched_quotes = tuple(quote for quote in quotes if quote not in whole)
 
-    weights = _keyword_weights(keywords, sentences)
     scored: list[Passage] = []
     matched_any: set[str] = set()
-    for section, sentence in sentences:
-        tokens = {_stem(token) for token in _TOKEN.findall(sentence.casefold())}
-        hits = tuple(word for word in keywords if _stem(word) in tokens)
-        quoted_hit = any(quote in _normalize_quote(sentence) for quote in quotes)
-        if not hits and not quoted_hit:
-            continue
-        matched_any.update(hits)
-        scored.append(Passage(text=sentence, section=section,
-                              score=round(sum(weights.get(word, 1.0) for word in hits), 4),
-                              matched=hits, exact_quote=quoted_hit))
+    for _, passage in _rank_keyword_passages(keywords, quotes, sentences):
+        matched_any.update(passage.matched)
+        scored.append(passage)
 
     matched = tuple(word for word in keywords if word in matched_any)
     missing = tuple(word for word in keywords if word not in matched_any)
@@ -238,9 +230,6 @@ def find_evidence(claim: str, source_markdown: str, *, top_k: int = DEFAULT_TOP_
             sentences_searched=len(sentences), fragments_skipped=skipped,
             note="；".join(notes), **base,
         )
-
-    # 逐字引號命中一律排最前面：用排序鍵保證。加分擋不住 idf——罕見詞多的句子分數會更高
-    scored.sort(key=lambda passage: (not passage.exact_quote, -passage.score, len(passage.text)))
 
     coverage = len(matched) / len(keywords) if keywords else 0.0
     floor = min(MIN_MATCHED_KEYWORDS, len(keywords)) if keywords else 0
@@ -286,6 +275,20 @@ def split_sentences(markdown: str) -> tuple[tuple[str, str], ...]:
     """把 Markdown 來源切成 (章節標題, 句子)。"""
 
     return _parse_source(markdown)[0]
+
+
+def _rank_keyword_passages(keywords, quotes, sentences):
+    """Rank pre-split sentences and keep their indices for source lookup."""
+    weights = _keyword_weights(keywords, sentences)
+    scored = []
+    for index, (section, sentence) in enumerate(sentences):
+        tokens = {_stem(token) for token in _TOKEN.findall(sentence.casefold())}
+        hits = tuple(word for word in keywords if _stem(word) in tokens)
+        quoted = any(quote in _normalize_quote(sentence) for quote in quotes)
+        if hits or quoted:
+            scored.append((index, Passage(sentence, section,
+                                          round(sum(weights.get(word, 1.0) for word in hits), 4), hits, quoted)))
+    return sorted(scored, key=lambda item: (not item[1].exact_quote, -item[1].score, len(item[1].text)))
 
 
 # --------------------------------------------------------------------------
