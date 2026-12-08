@@ -1,4 +1,7 @@
+import base64
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import struct
 from uuid import uuid4
 
 import pytest
@@ -7,10 +10,11 @@ from scripts.stage_two import simulated_transport
 from src.fulltext_passages import source_sentences
 from src.fulltext_sources import FullTextResult, FullTextStatus
 from src.hybrid_retrieval import (
-    EMBED_URL, RERANK_URL, HybridRetriever, RetrievalCache,
+    EMBED_BATCH_BYTES, EMBED_URL, RERANK_URL, HybridRetriever, RetrievalCache,
+    RetrievalAPIError, VERSION, _digest, _document_batches, _embeddings,
 )
 from src.stage_two_inputs import PreparedReference
-from src.stage_two_models import ApiResponse, BudgetExhausted
+from src.stage_two_models import ApiResponse, BudgetExhausted, MAX_API_RESPONSE_BYTES, OpenRouterTransport
 from src.stage_two_web import UploadEvidenceProvider, run_web_review
 from test_stage_two_web import bundle_for
 
@@ -84,7 +88,7 @@ def test_quotes_kept_deduped_and_table_rows_stay_separate():
 
 
 def test_batched_cache_survives_pause_and_reuses_document_for_new_claim(tmp_path):
-    source = "\n\n".join(f"The recorded method produced {i + 1200} observations." for i in range(51))
+    source = "\n\n".join(f"The recorded method produced {i + 1200} observations." for i in range(243))
     cache = tmp_path / "vectors.sqlite3"
     paused = SearchAPI(fail="budget")
     with pytest.raises(BudgetExhausted):
@@ -92,7 +96,10 @@ def test_batched_cache_survives_pause_and_reuses_document_for_new_claim(tmp_path
     api = SearchAPI()
     first = HybridRetriever(api, RetrievalCache(cache)).retrieve("Initial claim", source)
     assert first.details["document_embedding_cache_hits"] == 1
-    assert [len(body["input"]) for endpoint, body in api.calls if endpoint == EMBED_URL] == [24, 3, 1]
+    assert [len(body["input"]) for endpoint, body in api.calls if endpoint == EMBED_URL] == [120, 3, 1]
+    assert [body["encoding_format"] for endpoint, body in api.calls if endpoint == EMBED_URL] == [
+        "base64", "base64", "float",
+    ]
     assert len(api.calls[-1][1]["documents"]) <= 60
     second = HybridRetriever(api, RetrievalCache(cache)).retrieve("Another claim", source)
     assert second.cache_hits["document_embeddings"] is True
@@ -101,6 +108,81 @@ def test_batched_cache_survives_pause_and_reuses_document_for_new_claim(tmp_path
     assert not cached.api_calls and cached.text == second.text
     private = HybridRetriever(api, RetrievalCache(cache)).retrieve("Another claim", source, scope="private-copy")
     assert private.cache_hits["document_embeddings"] is False
+
+
+def test_base64_preserves_vector_values_and_rejects_invalid_size():
+    vector = [0.25, -0.125] + [0.0] * 1534
+    wire = base64.b64encode(struct.pack("<1536f", *vector)).decode("ascii")
+    assert _embeddings({"data": [{"index": 0, "embedding": wire}]}, 1) == _embeddings(
+        {"data": [{"index": 0, "embedding": vector}]}, 1,
+    )
+    with pytest.raises(RetrievalAPIError):
+        _embeddings({"data": [{"index": 0, "embedding": "AAAA"}]}, 1)
+
+
+def test_document_batch_caps_utf8_bytes_and_keeps_order():
+    texts = [str(i) + "測" * 1970 for i in range(145)]
+    batches = [[text for group in batch for text in group] for batch in _document_batches(texts)]
+    assert [text for batch in batches for text in batch] == texts
+    assert all(len(batch) <= 120 and sum(len(text.encode()) for text in batch) <= EMBED_BATCH_BYTES
+               for batch in batches)
+    assert len(batches) > 2
+
+
+def test_upgrades_partial_old_cache_without_reembedding_paid_inputs(tmp_path):
+    cache = RetrievalCache(tmp_path / "vectors.sqlite3")
+    texts = [f"The test contained row number {i}." for i in range(50)]
+    namespace = [VERSION, False, "document_embedding", "private-source"]
+    old_body = {"model": "openai/text-embedding-3-small", "input": texts[:24],
+                "encoding_format": "float", "provider": {"data_collection": "deny"}}
+    cache.get_or_create(_digest([*namespace, old_body]), lambda: [[0.0, 1.0]] * 24)
+    api = SearchAPI()
+    retriever = HybridRetriever(api, cache)
+    result = retriever.retrieve("Find the row", "\n\n".join(texts), scope="private-source")
+    assert result.status == "hybrid_found"
+    assert api.calls[0][1]["input"] == texts[24:]
+    assert api.calls[0][1]["encoding_format"] == "base64"
+    rerun = retriever.retrieve("Find the row", "\n\n".join(texts), scope="private-source")
+    assert not rerun.api_calls and rerun.text == result.text
+
+
+def test_retrieval_transport_reuses_session_and_enforces_original_response_cap(monkeypatch):
+    created = []
+    body = {"model": "example"}
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, data):
+            self.raw = self
+            self.data = BytesIO(data)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.data.close()
+
+        def read(self, count, *, decode_content):
+            assert decode_content and count == MAX_API_RESPONSE_BYTES + 1
+            return self.data.read(count)
+
+    class Session:
+        def __init__(self):
+            self.count = 0
+            created.append(self)
+
+        def post(self, url, **options):
+            assert options["stream"] and not options["allow_redirects"]
+            self.count += 1
+            return Response(b"{}" if self.count == 1 else b" " * (MAX_API_RESPONSE_BYTES + 1))
+
+    monkeypatch.setattr("src.stage_two_models.requests.Session", Session)
+    transport = OpenRouterTransport("test", min_interval=0, retries=0)
+    assert not transport(EMBED_URL, body).error
+    oversized = transport(RERANK_URL, body)
+    assert oversized.error and len(created) == 1 and created[0].count == 2
+    assert oversized.audit["attempts"][0]["http_status"] == 200
 
 
 def test_parallel_claims_share_one_document_request(tmp_path):

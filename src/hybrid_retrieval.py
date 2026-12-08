@@ -1,34 +1,44 @@
 """Retrieve original full-text evidence with lexical, embedding and rerank search."""
 
+from array import array
+import base64
+from binascii import Error as Base64Error
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import chain
 import json
 import math
 from pathlib import Path
 import sqlite3
+import struct
+from sys import byteorder
 from threading import Lock
 import time
 import zlib
 
 from src.evidence_retrieval import _QUOTED, _normalize_quote, _rank_keyword_passages, extract_keywords
 from src.fulltext_passages import source_sentences
-from src.stage_two_models import ApiResponse
+from src.stage_two_models import ApiResponse, EMBED_URL, RERANK_URL
 
 
 VERSION = "hybrid-fulltext-v1"
 EMBED_MODEL = "openai/text-embedding-3-small"
 RERANK_MODEL = "cohere/rerank-v3.5"
-EMBED_URL = "https://openrouter.ai/api/v1/embeddings"
-RERANK_URL = "https://openrouter.ai/api/v1/rerank"
 TOP_KEYWORD = TOP_SEMANTIC = 30
 TOP_PASSAGES = 5
-EMBED_BATCH_SIZE = 24
+EMBED_DIMENSIONS = 1536
+LEGACY_BATCH_SIZE = 24
+EMBED_BATCH_SIZE = 120
+# UTF-8 bytes bound the token count without introducing a tokenizer or changing text.
+EMBED_BATCH_BYTES = 192_000
 MAX_CONTEXT_CHARS = 3600
 DEFAULT_CACHE = Path(".cache") / f"{VERSION}.sqlite3"
 _ROUTING = {"data_collection": "deny"}
 _CACHE_LOCKS = tuple(Lock() for _ in range(32))
+_VECTOR_CACHE_MAGIC = b"V64\0"
+_VECTOR_SHAPE = struct.Struct("<II")
 
 
 def _digest(value) -> str:
@@ -38,11 +48,36 @@ def _digest(value) -> str:
 def retrieval_manifest() -> dict:
     return {"version": VERSION, "embedding_model": EMBED_MODEL, "reranker_model": RERANK_MODEL,
             "keyword_top": TOP_KEYWORD, "semantic_top": TOP_SEMANTIC, "passages": TOP_PASSAGES,
+            "document_embedding_batch": {"items": EMBED_BATCH_SIZE, "input_bytes": EMBED_BATCH_BYTES,
+                                         "encoding": "base64"},
             "provider": dict(_ROUTING)}
 
 
 class RetrievalAPIError(RuntimeError):
     pass
+
+
+def _pack_vectors(vectors):
+    values = array("d", chain.from_iterable(vectors))
+    if byteorder != "little":
+        values.byteswap()
+    return _VECTOR_CACHE_MAGIC + zlib.compress(
+        _VECTOR_SHAPE.pack(len(vectors), len(vectors[0])) + values.tobytes(), level=1,
+    )
+
+
+def _unpack_cache(packed):
+    if not packed.startswith(_VECTOR_CACHE_MAGIC):
+        return json.loads(zlib.decompress(packed))
+    raw = zlib.decompress(packed[len(_VECTOR_CACHE_MAGIC):])
+    rows, dimensions = _VECTOR_SHAPE.unpack_from(raw)
+    values = array("d")
+    values.frombytes(raw[_VECTOR_SHAPE.size:])
+    if not rows or not dimensions or len(values) != rows * dimensions:
+        raise ValueError("Invalid cached vector shape")
+    if byteorder != "little":
+        values.byteswap()
+    return [values[offset:offset + dimensions].tolist() for offset in range(0, len(values), dimensions)]
 
 
 class RetrievalCache:
@@ -58,7 +93,24 @@ class RetrievalCache:
         db.execute("CREATE TABLE IF NOT EXISTS retrieval (key TEXT PRIMARY KEY, data BLOB NOT NULL)")
         return db
 
-    def get_or_create(self, key, create):
+    @staticmethod
+    def _read(db, key):
+        row = db.execute("SELECT data FROM retrieval WHERE key = ?", (key,)).fetchone()
+        if row:
+            try:
+                return _unpack_cache(row[0])
+            except (ValueError, struct.error, zlib.error):
+                pass
+        return None
+
+    def peek(self, key):
+        """Read previously committed data without fetching or acquiring another request lock."""
+        if self.path is None:
+            return self._memory.get(key)
+        with closing(self._connect()) as db:
+            return self._read(db, key)
+
+    def get_or_create(self, key, create, *, vectors=False):
         # Requests with the same input share a lock even across provider instances.
         lock = _CACHE_LOCKS[int(key[:8], 16) % len(_CACHE_LOCKS)]
         with lock:
@@ -72,14 +124,12 @@ class RetrievalCache:
                 self._memory[key] = value
                 return value, False
             with closing(self._connect()) as db:
-                row = db.execute("SELECT data FROM retrieval WHERE key = ?", (key,)).fetchone()
-                if row:
-                    try:
-                        return json.loads(zlib.decompress(row[0])), True
-                    except (ValueError, zlib.error):
-                        pass
+                cached = self._read(db, key)
+                if cached is not None:
+                    return cached, True
                 value = create()
-                packed = zlib.compress(json.dumps(value, separators=(",", ":"), allow_nan=False).encode())
+                packed = (_pack_vectors(value) if vectors else
+                          zlib.compress(json.dumps(value, separators=(",", ":"), allow_nan=False).encode()))
                 with db:
                     db.execute("INSERT OR REPLACE INTO retrieval VALUES (?, ?)", (key, packed))
                 return value, False
@@ -98,6 +148,12 @@ class HybridResult:
 
 
 def _vector(value):
+    if isinstance(value, str):
+        try:
+            raw = base64.b64decode(value, validate=True)
+            value = list(struct.unpack(f"<{EMBED_DIMENSIONS}f", raw))
+        except (ValueError, Base64Error, struct.error) as error:
+            raise RetrievalAPIError("Base64 向量格式或維度不符") from error
     if not isinstance(value, list) or not value or any(type(x) not in (float, int) or not math.isfinite(x) for x in value):
         raise RetrievalAPIError("向量格式不符")
     length = math.hypot(*value)
@@ -124,6 +180,21 @@ def _embeddings(payload, count):
     if len({len(vector) for vector in vectors}) != 1:
         raise RetrievalAPIError("同批次向量維度不一致")
     return vectors
+
+
+def _document_batches(texts):
+    """Pack up to five old-sized groups so existing float caches are addressable."""
+    batch, size = [], 0
+    for offset in range(0, len(texts), LEGACY_BATCH_SIZE):
+        group = texts[offset:offset + LEGACY_BATCH_SIZE]
+        group_size = sum(len(text.encode("utf-8")) for text in group)
+        if batch and (len(batch) * LEGACY_BATCH_SIZE == EMBED_BATCH_SIZE or size + group_size > EMBED_BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        batch.append(group)
+        size += group_size
+    if batch:
+        yield batch
 
 
 def _reranked(payload, count):
@@ -169,12 +240,28 @@ class HybridRetriever:
         self.cache = cache if cache is not None else RetrievalCache()
         self.simulated = simulated
 
-    def _request(self, endpoint, body, validate, stage, result, scope, audit):
-        key = _digest([VERSION, self.simulated, stage, scope, body])
+    def _request(self, endpoint, body, validate, stage, result, scope, audit, *, legacy_groups=()):
+        namespace = [VERSION, self.simulated, stage, scope]
+        key = _digest([*namespace, body])
+        migrated = False
 
         def create():
+            nonlocal migrated
+            missing = []
+            groups = []
+            for group in legacy_groups:
+                legacy_body = {**body, "input": group, "encoding_format": "float"}
+                cached = self.cache.peek(_digest([*namespace, legacy_body]))
+                groups.append(cached)
+                if cached is None:
+                    missing.extend(group)
+            if legacy_groups and not missing:
+                migrated = True
+                return list(chain.from_iterable(groups))
+
+            request_body = {**body, "input": missing} if legacy_groups else body
             started = time.monotonic()
-            response = self.transport(endpoint, body)
+            response = self.transport(endpoint, request_body)
             usage = response.payload.get("usage")
             usage = usage if isinstance(usage, dict) else {}
             report = {**response.audit, "provider": response.payload.get("provider"), "stage": stage,
@@ -186,6 +273,15 @@ class HybridRetriever:
             try:
                 if error:
                     raise RetrievalAPIError(error)
+                if legacy_groups:
+                    fetched = iter(_embeddings(response.payload, len(missing)))
+                    vectors = []
+                    for group, cached in zip(legacy_groups, groups):
+                        if cached is None:
+                            vectors.extend(next(fetched) for _ in group)
+                        else:
+                            vectors.extend(cached)
+                    return vectors
                 return validate(response.payload)
             except RetrievalAPIError as failure:
                 report["error"] = str(failure)
@@ -195,12 +291,15 @@ class HybridRetriever:
                 if audit:
                     audit(report)
 
-        return self.cache.get_or_create(key, create)
+        value, hit = self.cache.get_or_create(key, create, vectors=bool(legacy_groups))
+        return value, hit or migrated
 
-    def _embed(self, texts, result, scope, audit, *, stage):
+    def _embed(self, texts, result, scope, audit, *, stage, legacy_groups=()):
+        encoding = "base64" if legacy_groups else "float"
         return self._request(
-            EMBED_URL, {"model": EMBED_MODEL, "input": texts, "encoding_format": "float", "provider": _ROUTING},
+            EMBED_URL, {"model": EMBED_MODEL, "input": texts, "encoding_format": encoding, "provider": _ROUTING},
             lambda payload: _embeddings(payload, len(texts)), stage, result, scope, audit,
+            legacy_groups=legacy_groups,
         )
 
     def retrieve(self, claim: str, source: str, *, scope: str = "",
@@ -239,9 +338,10 @@ class HybridRetriever:
             phase = time.monotonic()
             vectors = []
             hits = 0
-            batches = range(0, len(texts), EMBED_BATCH_SIZE)
-            for offset in batches:
-                batch, hit = self._embed(texts[offset:offset + EMBED_BATCH_SIZE], result, scope, audit, stage=stage)
+            batches = list(_document_batches(texts))
+            for groups in batches:
+                batch, hit = self._embed(list(chain.from_iterable(groups)), result, scope, audit,
+                                         stage=stage, legacy_groups=groups)
                 hits += hit
                 vectors.extend(batch)
             result.timing["hybrid_document_embedding_seconds"] = time.monotonic() - phase

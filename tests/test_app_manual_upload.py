@@ -223,6 +223,8 @@ class JevStub:
         }
         monkeypatch.setattr("src.jev_adapter.urlopen", self.open)
         monkeypatch.setattr("src.stage_two_models.urlopen", self.open_method_b)
+        monkeypatch.setattr("src.stage_two_models.OpenRouterTransport._open_retrieval",
+                            lambda _transport, request: self.open_retrieval(request))
 
     def open(self, request, *, timeout):
         import json
@@ -241,14 +243,16 @@ class JevStub:
                 "answers": {question_id: answer}}
         return BytesIO(json.dumps(body).encode("utf-8"))
 
+    def open_retrieval(self, request):
+        import json
+        from src.hybrid_retrieval import simulated_retrieval_transport
+
+        payload = simulated_retrieval_transport(request.full_url, json.loads(request.data)).payload
+        return 200, json.dumps(payload).encode("utf-8")
+
     def open_method_b(self, request, *, timeout):
         import json
         from io import BytesIO
-        from src.hybrid_retrieval import EMBED_URL, RERANK_URL, simulated_retrieval_transport
-
-        if request.full_url in {EMBED_URL, RERANK_URL}:
-            payload = simulated_retrieval_transport(request.full_url, json.loads(request.data)).payload
-            return BytesIO(json.dumps(payload).encode("utf-8"))
         result = {"support_score": 0.50}
         body = {"choices": [{"message": {"content": json.dumps(result)}}]}
         return BytesIO(json.dumps(body).encode("utf-8"))
