@@ -11,19 +11,24 @@ from itertools import chain
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
 import struct
 from sys import byteorder
 from threading import Lock
 import time
+import unicodedata
 import zlib
 
 from src.evidence_retrieval import _QUOTED, _normalize_quote, _rank_keyword_passages, extract_keywords
-from src.fulltext_passages import source_sentences
+from src.fulltext_passages import passage_text, source_sentences
 from src.stage_two_models import ApiResponse, EMBED_URL, RERANK_URL
 
 
-VERSION = "hybrid-fulltext-v1"
+VERSION = "hybrid-fulltext-v2"
+# API responses are content-addressed by their full request. Identical vectors
+# and rankings are reusable; exported evidence and run manifests use VERSION.
+_API_CACHE_VERSION = "hybrid-fulltext-v1"
 EMBED_MODEL = "openai/text-embedding-3-small"
 RERANK_MODEL = "cohere/rerank-v3.5"
 TOP_KEYWORD = TOP_SEMANTIC = 30
@@ -34,11 +39,13 @@ EMBED_BATCH_SIZE = 120
 # UTF-8 bytes bound the token count without introducing a tokenizer or changing text.
 EMBED_BATCH_BYTES = 192_000
 MAX_CONTEXT_CHARS = 3600
-DEFAULT_CACHE = Path(".cache") / f"{VERSION}.sqlite3"
+DEFAULT_CACHE = Path(".cache") / f"{_API_CACHE_VERSION}.sqlite3"
 _ROUTING = {"data_collection": "deny"}
 _CACHE_LOCKS = tuple(Lock() for _ in range(32))
 _VECTOR_CACHE_MAGIC = b"V64\0"
 _VECTOR_SHAPE = struct.Struct("<II")
+_PRESENTATION = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "‐": "-", "‑": "-"})
+_FORMAT_BULLET = re.compile(r"^(?:[-*•]\s+|\(\d+\)\s+)")
 
 
 def _digest(value) -> str:
@@ -210,25 +217,67 @@ def _location(sentence):
             **({"page": sentence.page} if sentence.page else {})}
 
 
+def _duplicate_key(text):
+    text = unicodedata.normalize("NFC", text.translate(_PRESENTATION)).casefold().strip()
+    return " ".join(_FORMAT_BULLET.sub("", text).rstrip(".。").split())
+
+
+def _contained(text, other):
+    if text == other:
+        return True
+    # Limit containment to substantial contiguous wording. Keep similar
+    # claims with different variables, negation, amounts, or extra findings.
+    return len(text.split()) >= 5 and f" {text} " in f" {other} "
+
+
 def _pick_passages(source, sentences, ranked, locations):
     covered = set()
     passages = []
+    selected_keys = []
+    keys = {}
+
+    def key(index):
+        if index not in keys:
+            keys[index] = _duplicate_key(sentences[index].search_text)
+        return keys[index]
+
     for index in ranked:
         if index in covered:
             continue
+        if any(_contained(key(index), old) for group in selected_keys for old in group):
+            continue
         middle = sentences[index]
         neighbors = [n for n in range(max(0, index - 1), min(len(sentences), index + 2))
-                     if n not in covered and sentences[n].paragraph == middle.paragraph]
+                     if n != index and n not in covered and sentences[n].paragraph == middle.paragraph
+                     and not any(_contained(key(n), old) for group in selected_keys for old in group)]
         left, right = index, index
         for n in neighbors:
             first, last = min(left, n), max(right, n)
             if sentences[last].end - sentences[first].start <= MAX_CONTEXT_CHARS:
                 left, right = first, last
         start, end = sentences[left].start, sentences[right].end
-        text = source[start:end]
+        text, parts = passage_text(source, start, end)
+        if not text:
+            continue
+        group = [key(n) for n in range(left, right + 1)]
+        # When a later passage contains every sentence of an earlier one,
+        # retain the fuller passage in the slot already earned by that evidence.
+        replaces = [slot for slot, old in enumerate(selected_keys)
+                    if all(any(_contained(fragment, item) for item in group) for fragment in old)]
         covered.update(range(left, right + 1))
-        passages.append({**locations[index], "text": text, "context_char_start": start,
-                         "context_char_end": end})
+        passage = {**locations[index], "text": text, "context_char_start": start,
+                   "context_char_end": end}
+        if len(parts) > 1:
+            passage["source_spans"] = [{"char_start": a, "char_end": b} for a, b in parts]
+        if replaces:
+            slot = replaces[0]
+            passages[slot], selected_keys[slot] = passage, group
+            for duplicate in reversed(replaces[1:]):
+                del passages[duplicate]
+                del selected_keys[duplicate]
+        else:
+            passages.append(passage)
+            selected_keys.append(group)
         if len(passages) == TOP_PASSAGES:
             break
     return tuple(passages)
@@ -241,7 +290,7 @@ class HybridRetriever:
         self.simulated = simulated
 
     def _request(self, endpoint, body, validate, stage, result, scope, audit, *, legacy_groups=()):
-        namespace = [VERSION, self.simulated, stage, scope]
+        namespace = [_API_CACHE_VERSION, self.simulated, stage, scope]
         key = _digest([*namespace, body])
         migrated = False
 
@@ -302,7 +351,7 @@ class HybridRetriever:
             legacy_groups=legacy_groups,
         )
 
-    def retrieve(self, claim: str, source: str, *, scope: str = "",
+    def retrieve(self, claim: str, source: str, *, title: str = "", scope: str = "",
                  audit: Callable[[dict], None] | None = None) -> HybridResult:
         started = time.monotonic()
         result = HybridResult()
@@ -312,7 +361,7 @@ class HybridRetriever:
             if not claim.strip() or not source.strip() or len(source) > 8_000_000:
                 result.note = "引用句或全文缺少內容，或全文超出檢索大小上限"
                 return result
-            sentences = source_sentences(source)
+            sentences = source_sentences(source, title=title)
             result.timing["hybrid_parse_seconds"] = time.monotonic() - started
             result.details.update(source_sha256=sha256(source.encode()).hexdigest(), sentences=len(sentences))
             if not sentences:
@@ -321,7 +370,7 @@ class HybridRetriever:
             # Both rankers use the same unique sentence pool. Locations remain in the source order.
             unique = {}
             for index, sentence in enumerate(sentences):
-                unique.setdefault(sentence.search_text.casefold(), index)
+                unique.setdefault(_duplicate_key(sentence.search_text), index)
             pool = list(unique.values())
             texts = [sentences[index].search_text for index in pool]
             quotes = tuple(dict.fromkeys(filter(None, map(_normalize_quote, _QUOTED.findall(claim)))))

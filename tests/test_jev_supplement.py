@@ -102,7 +102,7 @@ def test_multiple_pdfs_per_claim_and_frozen_results(tmp_path):
     assert len(sent) == 6
     assert len(report["results"]) == 8 and report["summary"]["new_q1_calls"] == 0
     assert report["summary"]["coverage_improved"] == 2
-    assert all(evidence["retrieval"]["version"] == "hybrid-fulltext-v1" for evidence in plan[1].values())
+    assert all(evidence["retrieval"]["version"] == "hybrid-fulltext-v2" for evidence in plan[1].values())
     assert any(call["step"] == "retrieval" and call["stage"] == "rerank" for call in report["api_calls"])
     assert len({state["evidence"] for state in sent if state["claim"] in set(CLAIMS[:2])}) == 2
     for row in report["results"]:

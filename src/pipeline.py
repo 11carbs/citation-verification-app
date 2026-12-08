@@ -136,6 +136,7 @@ def _judge_with_evidence(
                 nonlocal result
                 result = fulltext_retriever.retrieve(
                     pair.claim_text, evidence.text,
+                    title=reference.title,
                     scope=retrieval_scope if evidence.source == "manual_upload" else "",
                 )
                 if result.status == "hybrid_retrieval_error":

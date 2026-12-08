@@ -310,6 +310,7 @@ class LegacyEvidenceProvider:
             else:
                 scope = self.private_scope or case.document_id
                 selected = self.retriever.retrieve(case.claim_text, full.markdown,
+                                                   title=reference.title,
                                                    scope=scope if full.source == "manual_upload" else "",
                                                    audit=audit)
                 retrieval_status, text, passages = selected.status, selected.text, selected.locations
