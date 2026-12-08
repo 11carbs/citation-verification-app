@@ -4,12 +4,13 @@ import json
 
 import streamlit as st
 
+from src.hybrid_retrieval import HybridRetriever, RetrievalCache, VERSION, simulated_retrieval_transport
 from src.stage_two_models import OpenRouterTransport
 
 from jev_lab.exports import comparison_csv, json_bytes
 from jev_lab.offline import demo_transport
 from jev_lab.supplement import (
-    FrozenBatch, _has_fulltext, inspect_pdf, make_plan, matching_references, run_comparison,
+    FrozenBatch, _has_fulltext, inspect_pdf, make_plan, matching_references, require_live_batch, run_comparison,
 )
 
 
@@ -160,24 +161,30 @@ def render_supplement(root, model_config):
             key=f"supp_ref_{batch.digest}_{item.digest}",
         )
     simulated = st.radio("補傳後判斷模式", (True, False), horizontal=True,
-                         format_func=lambda value: "離線演練" if value else "真實 Q2 API")
+                         format_func=lambda value: "離線演練" if value else "真實檢索與 Q2 API")
     cap, confirmed = 0, simulated
     if not simulated:
-        cap = st.number_input("本次 Q2 HTTP 請求上限", 1, 1000, 10)
-        confirmed = st.checkbox("確認送出符合條件的 Q2 請求（可能產生費用）")
+        cap = st.number_input("本次全文檢索與 Q2 的 HTTP 請求上限", 1, 1000, 10)
+        confirmed = st.checkbox("確認補傳全文可分批送往 OpenRouter，取證和判斷可能產生費用")
     view = (batch.digest, file_keys, assignments, group_ids, allow_existing, simulated)
-    preview = st.button("確認配對並準備比較", disabled=not group_ids)
+    preview = st.button("確認配對並準備比較", disabled=not (group_ids and confirmed))
     execute = st.button("執行／續跑補傳後 Q2", type="primary", disabled=not (group_ids and confirmed))
     if preview or execute:
         try:
             with st.spinner("準備各引用的補傳證據與比較結果"):
-                plan = make_plan(batch, checked, assignments, allow_existing=allow_existing)
-                transport = None
-                if execute:
-                    transport = demo_transport if simulated else OpenRouterTransport(
-                        model_config()["OPENROUTER_API_KEY"], max_requests=cap, retries=0)
+                if not simulated:
+                    require_live_batch(batch)
+                transport = None if simulated else OpenRouterTransport(
+                    model_config()["OPENROUTER_API_KEY"], max_requests=cap, retries=0)
+                retriever = HybridRetriever(
+                    simulated_retrieval_transport if simulated else transport,
+                    RetrievalCache(root / "fulltext-cache" / f"{VERSION}.sqlite3"), simulated=simulated,
+                )
+                plan = make_plan(batch, checked, assignments, allow_existing=allow_existing, retriever=retriever,
+                                 private_scope=str(root.resolve()))
                 outcome = run_comparison(root, batch, group_ids, plan, simulated=simulated,
-                                         transport=transport, allow_existing=allow_existing)
+                                         transport=(demo_transport if simulated else transport) if execute else None,
+                                         allow_existing=allow_existing)
             st.session_state["supp_result"] = (view, outcome)
         except (ValueError, OSError, RuntimeError) as error:
             st.error(str(error))

@@ -595,7 +595,16 @@ def _pymupdf_markdown(data: bytes, name: str) -> tuple[str, str]:
         return "", error.args[0] if error.args else "ConversionError"
     except Exception as error:  # 轉檔層的例外型別沒有公開保證，不可以逃到呼叫端
         return "", type(error).__name__
-    return _strip_running_footers(document.markdown or ""), ""
+    # Preserve each converted block and its original PDF page in the source Markdown.
+    markdown = document.markdown or ""
+    pages = {block.block_id: block.page for block in getattr(document, "blocks", ()) if block.page}
+    if pages:
+        markdown = re.sub(
+            r"<!-- (block_\d+) -->",
+            lambda match: f"<!-- {match[1]} page:{pages[match[1]]} -->" if match[1] in pages else match[0],
+            markdown,
+        )
+    return _strip_running_footers(markdown), ""
 
 
 def _strip_running_footers(markdown: str) -> str:

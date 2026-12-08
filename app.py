@@ -17,6 +17,7 @@ from src.citation_parser import CitationParseError
 from src.document_conversion import ConversionError, convert_document
 from src.fulltext_sources import FullTextFetcher, ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
+from src.hybrid_retrieval import HybridRetriever
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.sticky_default import follow_suggestion
 from src.result_table import (
@@ -27,6 +28,7 @@ from src.results_dashboard import (
     unverifiable_reasons,
 )
 from src.stage_two_web import direct_cache_path, run_pasted_direct, run_web_review
+from src.stage_two_models import OpenRouterTransport
 from src.whole_paper import extract_whole_paper
 from src.jev_adapter import OpenRouterJevAdapter
 from src.mock_adapters import MockJevAdapter, MockReferenceLookupAdapter
@@ -251,9 +253,10 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
     api_key = "" if simulated else read_api_key("OPENROUTER_API_KEY")
     if not simulated and not api_key:
         return [AnalysisRow(pair=pair) for pair in pairs], "missing_key"
+    session_cache = direct_cache_path(st.session_state, st.query_params)
     direct = run_pasted_direct(pairs, paper_review_folder() / "pasted",
                                {"OPENROUTER_API_KEY": api_key}, simulated=simulated,
-                               direct_cache=direct_cache_path(st.session_state, st.query_params),
+                               direct_cache=session_cache,
                                retry_errors=st.session_state.get("retry_direct_errors", False))
     if simulated:
         rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
@@ -266,6 +269,8 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
         # 方法 A 的內容證據由現有取證層準備。
         rows = run_method_a_pipeline(
             pairs, None, jev_adapter, evidence_resolver=build_evidence_resolver(),
+            fulltext_retriever=HybridRetriever(OpenRouterTransport(api_key)),
+            retrieval_scope=session_cache.parent.name,
         )
     else:
         # 關掉取證層時走原本的分階段查摘要，手動上傳不會生效
@@ -512,7 +517,8 @@ with st.container(border=True):
         help="此模式不會呼叫外部 API；結果只用來測試串接與畫面。",
     )
     if not use_mock_pipeline:
-        st.caption("正式比對時，方法 A 會將引用句和證據送到 OpenRouter，方法 B 只會送出引用句與被引文獻篇名。")
+        st.caption("方法 A 會將引用句及清理後的被引文獻正文分批送往 OpenRouter 取證。"
+                   "請僅上傳可交由外部服務處理的被引全文。方法 B 只送引用句與被引文獻篇名。")
     paper = st.file_uploader(
         "① 上傳論文全文",
         type=PAPER_UPLOAD_TYPES,

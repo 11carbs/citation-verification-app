@@ -12,6 +12,7 @@ import pymupdf
 
 from src.abstract_sources import doi_value
 from src.fulltext_sources import FullTextFetcher, FullTextResult, FullTextStatus, ManualUpload, _pymupdf_lock
+from src.hybrid_retrieval import VERSION
 from src.jev_adapter import DEFAULT_MODEL
 from src.reference_lookup import title_similarity
 from src.reference_metadata import _ARXIV_RE, _DOI_RE
@@ -174,8 +175,9 @@ def matching_references(batch, upload):
 class FrozenSourceProvider(LegacyEvidenceProvider):
     """Use the formal selection path with no automatic lookup or disk cache."""
 
-    def __init__(self, fulltext):
-        super().__init__(SimpleNamespace(fulltext=None, lookup=self))
+    def __init__(self, fulltext, retriever=None, private_scope=""):
+        super().__init__(SimpleNamespace(fulltext=None, lookup=self), retriever=retriever,
+                         private_scope=private_scope)
         self.fulltext = fulltext
 
     def _fetch_fulltext(self, meta, case, reference):
@@ -187,7 +189,7 @@ class FrozenSourceProvider(LegacyEvidenceProvider):
         return None
 
 
-def _select(snapshot, upload, allow_existing):
+def _select(snapshot, upload, allow_existing, retriever=None, scope="", attempts=None):
     case = CitationCase(**snapshot["case"])
     q1 = snapshot.get("q1") or {}
     if case.match_status != "matched" or q1.get("status") != "completed" or q1.get("choice") not in {"related", "uncertain"}:
@@ -197,13 +199,25 @@ def _select(snapshot, upload, allow_existing):
     reference = _read_reference(snapshot)
     if not _matches(upload, snapshot):
         return None, "PDF 首頁的篇名、DOI／arXiv 版次未與已核實書目吻合。"
-    result = FrozenSourceProvider(upload.fulltext).retrieve(case, reference)
+    calls = []
+    if attempts is None:
+        attempts = []
+    try:
+        result = FrozenSourceProvider(upload.fulltext, retriever, scope).retrieve(
+            case, reference, audit=calls.append,
+        )
+    except BudgetExhausted as error:
+        attempts.append({"key": case.key, "status": "pending_retrieval", "api_calls": calls})
+        return None, str(error)
+    if result.retrieval:
+        attempts.append({"key": case.key, "status": result.retrieval_status, "api_calls": calls,
+                         "timing": result.timing, "cache_hits": result.cache_hits, "note": result.note})
     if result.basis != FULL_TEXT or result.identity_status != "linked_to_checked_reference":
         return None, "補件無可採用的全文段落或版次未核實。" + (f" {result.note}" if result.note else "")
     return {**asdict(result), "evidence_id": fingerprint(snapshot_binding(case, reference, result))}, ""
 
 
-def make_plan(batch, uploads, assignments, *, allow_existing=False):
+def make_plan(batch, uploads, assignments, *, allow_existing=False, retriever=None, private_scope=""):
     """Apply explicit assignments without changing any frozen records."""
     if _runtime()["code_fingerprint"] != batch.report["preparation"]["runtime"]["code_fingerprint"]:
         raise ValueError("原批次的正式解析／取證程式版本不同，請使用和原批次相同的版本。")
@@ -220,9 +234,11 @@ def make_plan(batch, uploads, assignments, *, allow_existing=False):
         elif names[ref] > 1:
             entry.update(status="failed", reason="同一書目有多個補件，請保留一個。")
         else:
+            attempts = []
             for snapshot in batch.references[ref]:
                 key = snapshot["case"]["document_id"], snapshot["case"]["pair_id"]
-                candidate, reason = _select(snapshot, upload, allow_existing)
+                candidate, reason = _select(snapshot, upload, allow_existing, retriever,
+                                            private_scope or batch.digest, attempts)
                 if candidate and not any(batch.rows[group_id, key]["status"] in ELIGIBLE_A
                                          for group_id in batch.groups):
                     candidate, reason = None, "原配對的查核狀態不允許執行 Q2。"
@@ -237,6 +253,8 @@ def make_plan(batch, uploads, assignments, *, allow_existing=False):
                        if (s["case"]["document_id"], s["case"]["pair_id"]) in reasons]
             entry.update(status="accepted" if succeeded else "failed", prepared_pairs=succeeded,
                          reason="；".join(dict.fromkeys(details)))
+            if retriever is not None:
+                entry.update(retrieval_version=VERSION, retrieval_attempts=attempts)
         if entry["status"] == "failed" and ref in batch.references:
             for snapshot in batch.references[ref]:
                 key = snapshot["case"]["document_id"], snapshot["case"]["pair_id"]
@@ -253,18 +271,25 @@ def _judged(row):
     return row["status"] == "completed" and row.get("label") is not None
 
 
+def require_live_batch(batch):
+    if (batch.report["preparation"]["simulated"] or not batch.actual_model
+            or batch.actual_model == DEFAULT_MODEL):
+        raise ValueError("原批次沒有可核對的實際模型版本，僅能離線演練。")
+
+
 def run_comparison(root, batch, group_ids, plan, *, simulated, transport=None, allow_existing=False):
     files, replacement, reasons = plan
     groups = [batch.groups[group_id] for group_id in dict.fromkeys(group_ids)]
     if not groups:
         raise ValueError("請勾選至少一組原批次中的實驗設定。")
-    if not simulated and (batch.report["preparation"]["simulated"] or not batch.actual_model
-                          or batch.actual_model == DEFAULT_MODEL):
-        raise ValueError("原批次沒有可核對的實際模型版本，僅能離線演練。")
+    if not simulated:
+        require_live_batch(batch)
     manifest = {"schema_version": "jev-lab-supplement.v1", "pdf_identity_protocol": 2,
                 "frozen_report_sha256": batch.digest,
                 "simulated": simulated, "expected_model": batch.actual_model, "allow_existing": allow_existing,
-                "files": files, "evidence_ids": sorted([*key, ev["evidence_id"]] for key, ev in replacement.items())}
+                "files": [{key: value for key, value in file.items() if key != "retrieval_attempts"}
+                          for file in files],
+                "evidence_ids": sorted([*key, ev["evidence_id"]] for key, ev in replacement.items())}
     path = root / "supplements" / fingerprint(manifest)[:24]
     path.mkdir(parents=True, exist_ok=True)
     records = []
@@ -297,6 +322,10 @@ def run_comparison(root, batch, group_ids, plan, *, simulated, transport=None, a
     paused = ""
     sent = _audited_transport(transport) if transport else None
     with lab_checkpoint(path, manifest) as cp:
+        for file in files:
+            for attempt in file.get("retrieval_attempts", ()):
+                for call in attempt["api_calls"]:
+                    cp.record_retrieval_call(tuple(attempt["key"]), call)
         requests = LabRequests(path / "q2-requests.sqlite3")
         start = time.monotonic()
         try:
@@ -340,7 +369,7 @@ def run_comparison(root, batch, group_ids, plan, *, simulated, transport=None, a
                    "classification_changed": sum(record["classification_changed"] is True for record in records),
                    "coverage_improved": sum(record["coverage_improved"] for record in records),
                    "api": cost_summary(call_audit), "new_q1_calls": 0, "paused_reason": paused}
-        report = {**manifest, "settings": [s for s in batch.report["settings"] if s["id"] in group_ids],
+        report = {**manifest, "files": files, "settings": [s for s in batch.report["settings"] if s["id"] in group_ids],
                   "frozen_preparation": batch.report["preparation"], "summary": summary,
                   "results": records, "api_calls": call_audit}
         report_path = path / f"comparison-{fingerprint(sorted(group_ids))[:16]}.json"

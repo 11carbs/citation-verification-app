@@ -13,6 +13,7 @@ import sys
 import time
 from uuid import uuid4
 
+from src.hybrid_retrieval import HybridRetriever, RetrievalCache, VERSION
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE
@@ -94,11 +95,13 @@ def _run(args: argparse.Namespace) -> int:
         if args.max_requests is None or args.max_requests < 1:
             raise ValueError("真實 API 驗證請使用 --max-requests 指定此次請求上限。")
         transport = OpenRouterTransport(os.environ.get("OPENROUTER_API_KEY", ""), max_requests=args.max_requests)
+        retrieval_cache = RetrievalCache((args.fulltext_cache or args.output) / f"{VERSION}.sqlite3")
         provider = LegacyEvidenceProvider(EvidenceResolver.from_keys(
             openalex_key=os.environ.get("OPENALEX_API_KEY"), s2_key=os.environ.get("S2_API_KEY"),
             http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, request_source="stage-two-cli"),
             cache=None,
-        ), StageTwoFullTextCache(args.fulltext_cache / "stage-two-v2") if args.fulltext_cache else None)
+        ), StageTwoFullTextCache(args.fulltext_cache / "stage-two-v2") if args.fulltext_cache else None,
+            retriever=HybridRetriever(transport, retrieval_cache))
     models = StageTwoModels(transport, jev_model=args.jev_model, llm_model=args.llm_model)
     args.output.mkdir(parents=True, exist_ok=True)
     # One process owns a run, including during API calls. SQLite releases this lock on exit.

@@ -125,6 +125,7 @@ class EvidenceSnapshot:
     acquisition: str = ""
     timing: dict | None = None
     cache_hits: dict | None = None
+    retrieval: dict | None = None
 
     def __post_init__(self) -> None:
         supported = {EvidenceBasis.TITLE, EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT, EvidenceBasis.UNAVAILABLE}
@@ -136,6 +137,9 @@ class EvidenceSnapshot:
             isinstance(location, dict) for location in self.locations
         ):
             raise ValueError("證據位置須為物件陣列。")
+        if self.retrieval is not None and (
+                not isinstance(self.retrieval, dict) or not isinstance(self.retrieval.get("version"), str)):
+            raise ValueError("檢索紀錄須包含版本。")
 
 
 @dataclass(frozen=True)
@@ -194,6 +198,8 @@ def snapshot_binding(case: CitationCase, reference: PreparedReference, evidence:
         "evidence_fingerprint": fingerprint([evidence.basis, evidence.text, evidence.source, evidence.url,
                                               evidence.locations, evidence.source_identity, evidence.source_version,
                                               evidence.identity_status, evidence.acquisition, evidence.converter]),
+        **({"retrieval_version": evidence.retrieval["version"],
+            "retrieval_source_sha256": evidence.retrieval.get("source_sha256")} if evidence.retrieval else {}),
     }
 
 

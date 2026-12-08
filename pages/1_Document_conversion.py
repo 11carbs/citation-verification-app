@@ -215,6 +215,8 @@ def review_controls(bundle, paper_outcome):
              "所以請求速率不變。填 1 就是一筆一筆跑。"))
     manual = None
     with st.expander("手動上傳被引全文"):
+        if not simulate:
+            st.caption("被引全文的清理後正文會分批送往 OpenRouter，請確認文件可供外部服務處理。")
         refs = {pair.reference.ref_id: pair.reference.raw_text for pair in bundle.ready_pairs}
         if refs:
             ref_id = st.selectbox("被引文獻對應書目", list(refs), format_func=refs.get)

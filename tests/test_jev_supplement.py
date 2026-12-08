@@ -14,6 +14,7 @@ from jev_lab.runner import Lab
 from jev_lab.supplement import FrozenBatch, _select, inspect_pdf, make_plan, matching_references, run_comparison
 from src.document_conversion import convert_pasted_paper
 from src.handoff_bundle import build_handoff_bundle
+from src.hybrid_retrieval import HybridRetriever, RetrievalCache, simulated_retrieval_transport
 from src.schemas import EvidenceBasis
 from src.stage_two_inputs import EvidenceSnapshot
 from src.whole_paper import extract_whole_paper
@@ -85,7 +86,8 @@ def test_multiple_pdfs_per_claim_and_frozen_results(tmp_path):
     uploads = [first, second, blocked]
     assignments = {item.digest: matching_references(batch, item)[0] for item in uploads}
     assert [ref for _, ref in assignments.values()] == ["ref_n_1", "ref_n_2", "ref_n_3"]
-    plan = make_plan(batch, uploads, assignments)
+    retriever = HybridRetriever(simulated_retrieval_transport, RetrievalCache(None), simulated=True)
+    plan = make_plan(batch, uploads, assignments, retriever=retriever)
     assert [item["status"] for item in plan[0]] == ["accepted", "accepted", "failed"]
     assert len(plan[1]) == 3
     sent = []
@@ -100,6 +102,8 @@ def test_multiple_pdfs_per_claim_and_frozen_results(tmp_path):
     assert len(sent) == 6
     assert len(report["results"]) == 8 and report["summary"]["new_q1_calls"] == 0
     assert report["summary"]["coverage_improved"] == 2
+    assert all(evidence["retrieval"]["version"] == "hybrid-fulltext-v1" for evidence in plan[1].values())
+    assert any(call["step"] == "retrieval" and call["stage"] == "rerank" for call in report["api_calls"])
     assert len({state["evidence"] for state in sent if state["claim"] in set(CLAIMS[:2])}) == 2
     for row in report["results"]:
         assert row["q1"] == batch.snapshots[row["document_id"], row["pair_id"]]["q1"]

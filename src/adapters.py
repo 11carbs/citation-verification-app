@@ -36,6 +36,10 @@ class JudgmentStatus(StrEnum):
     MOCK = "模擬結果"
 
 
+class EvidencePreparationError(RuntimeError):
+    """The source was available but evidence preparation failed."""
+
+
 @dataclass(frozen=True, slots=True)
 class ReferenceLookupResult:
     """Data contract supplied by the second team member."""
@@ -74,6 +78,7 @@ class JevJudgmentResult:
     evidence_excerpt_status: str = ""
     evidence_excerpt_request_id: str = ""
     support_source_title: str = ""
+    fulltext_retrieval: dict | None = None
 
     def __post_init__(self) -> None:
         if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:

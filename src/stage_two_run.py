@@ -17,8 +17,9 @@ import threading
 import time
 
 from src.direct_requests import DirectRequests
+from src.hybrid_retrieval import retrieval_manifest
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
-from src.stage_two_evidence import _identifier_conflicts
+from src.stage_two_evidence import LegacyEvidenceProvider, _identifier_conflicts
 from src.schemas import EvidenceBasis
 from src.stage_two_inputs import (
     CONFLICT_STATUSES, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_TITLE_CHARS, SNAPSHOT_VERSION, EvidenceSnapshot, InputCase,
@@ -86,6 +87,13 @@ class Checkpoint:
     def add_session(self, seconds: float, reused_steps: int = 0) -> None:
         with self._lock, self.db:
             self.db.execute("INSERT INTO sessions VALUES (?, ?)", (seconds, reused_steps))
+
+    def record_retrieval_call(self, key: tuple[str, str], audit: dict) -> None:
+        if audit.get("trace_id"):
+            with self._lock, self.db:
+                self.db.execute("INSERT OR IGNORE INTO calls VALUES (?, ?)", (audit["trace_id"], canonical(audit_json({
+                    "document_id": key[0], "pair_id": key[1], "step": "retrieval", **audit,
+                }))))
 
     def hold_predictions(self, item: InputCase, variants: tuple[str, ...], reference: dict, error: str) -> None:
         """Invalidate every method for a known conflict without deleting model history.
@@ -157,6 +165,7 @@ def make_manifest(inputs: list[InputCase], variants: tuple[str, ...], *,
         "runtime": _runtime(),
         "settings": settings or {},
         "evidence_rules": {"snapshot_version": SNAPSHOT_VERSION, "pipeline": "title-fulltext-passages-abstract",
+                           "fulltext_retrieval": retrieval_manifest(),
                            "limits_chars": {"model_evidence": MAX_EVIDENCE_CHARS, "claim": MAX_CLAIM_CHARS,
                                             "title": MAX_TITLE_CHARS}},
         "inputs_fingerprint": fingerprint([asdict(item) for item in inputs]),
@@ -336,7 +345,16 @@ class StageTwoRunner:
             return EvidenceSnapshot(**cached["evidence"])
         started = time.monotonic()
         try:
-            evidence = item.evidence or self.provider.retrieve(item.case, reference)
+            if item.evidence:
+                evidence = item.evidence
+            elif isinstance(self.provider, LegacyEvidenceProvider) and self.provider.retriever is not None:
+                evidence = self.provider.retrieve(
+                    item.case, reference, audit=lambda call: self.checkpoint.record_retrieval_call(item.case.key, call),
+                )
+            else:
+                evidence = self.provider.retrieve(item.case, reference)
+        except BudgetExhausted:
+            raise
         except Exception as error:
             evidence = EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, fulltext_status="internal_error",
                                         note=f"取證模組未能交回證據（{type(error).__name__}）")
@@ -349,7 +367,8 @@ class StageTwoRunner:
         elif len(evidence.text) > MAX_EVIDENCE_CHARS:
             evidence = replace(evidence, basis=EvidenceBasis.UNAVAILABLE, text="", locations=(),
                                fulltext_status="internal_error", note="證據超出模型輸入字數上限")
-        elif evidence.basis == EvidenceBasis.UNAVAILABLE and evidence.fulltext_status != "internal_error":
+        elif (evidence.basis == EvidenceBasis.UNAVAILABLE and evidence.fulltext_status != "internal_error"
+              and evidence.retrieval_status != "hybrid_retrieval_error"):
             evidence = replace(evidence, basis=EvidenceBasis.TITLE, text=reference.title, url=reference.url)
         self.checkpoint.write(item.case.key, "evidence", {
             "evidence": asdict(evidence), "elapsed_seconds": time.monotonic() - started,
@@ -377,7 +396,9 @@ class StageTwoRunner:
             if evidence.identity_status in CONFLICT_STATUSES:
                 # run_case will atomically put all variants, including historical results, on hold.
                 return
-            status = "retrieval_error" if evidence.fulltext_status == "internal_error" else "unverifiable"
+            failed = (evidence.fulltext_status == "internal_error"
+                      or evidence.retrieval_status == "hybrid_retrieval_error")
+            status = "retrieval_error" if failed else "unverifiable"
             for variant in variants:
                 self._record(item, variant, reference, q1=q1, evidence=evidence, status=status, error=evidence.note)
             return
@@ -431,6 +452,8 @@ def cost_summary(calls: list[dict]) -> dict:
         **({"reused_model_calls": reused} if reused else {}),
         "http_attempts": sum(len(call.get("attempts", ())) for call in calls),
         "known_usd": sum(known),
+        **({"estimated_unreported_usd": sum(call.get("estimated_cost_usd", 0) for call in calls)}
+           if any("estimated_cost_usd" in call for call in calls) else {}),
         "calls_with_cost": len(known),
         "calls_without_live_cost": len(calls) - len(known),
         "simulated_calls": sum(call.get("cost_basis") == "simulated" for call in calls),
@@ -482,10 +505,10 @@ def efficiency_summary(manifest: dict, stages: list[dict], calls: list[dict], ac
         api_seconds[call["step"]] += call.get("elapsed_seconds", 0)
         waited[call["step"]] += call.get("wait_seconds", 0)
     for variant in manifest["variants"]:
-        steps = {variant} if variant == "llm-direct" else {variant, "q1", "title_fallback"}
+        steps = {variant} if variant == "llm-direct" else {variant, "q1", "title_fallback", "retrieval"}
         bibliographic = 0.0 if variant == "llm-direct" else seconds["bibliography_title_seconds"]
         evidence_seconds = 0.0 if variant == "llm-direct" else seconds["evidence_pipeline_seconds"]
-        model_seconds = sum(api_seconds[step] for step in steps)
+        model_seconds = sum(api_seconds[step] for step in steps if step != "retrieval")
         scope[variant] = {
             "measurement": "independent_measured" if mode == "independent" else "shared_stage_estimate",
             "independent_wall_seconds": active if mode == "independent" else None,

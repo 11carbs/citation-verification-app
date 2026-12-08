@@ -17,6 +17,7 @@ from src.stage_two_models import (
     ApiResponse, BudgetExhausted, OpenRouterTransport, StageTwoModels, _answer,
 )
 from src.stage_two_run import Checkpoint, StageTwoRunner, _write_json, cost_summary, make_manifest
+from src.hybrid_retrieval import HybridRetriever, RetrievalCache, VERSION
 from src.stage_two_web import UploadEvidenceProvider
 
 from jev_lab.config import BASELINE_ID, INPUT_FIELDS, classify, defaults
@@ -55,14 +56,14 @@ class LabRequests(DirectRequests):
         return row is not None, json.loads(row[0]) if row and row[0] is not None else None
 
 
-def formal_provider(config, cache):
+def formal_provider(config, cache, retriever=None):
     return UploadEvidenceProvider(EvidenceResolver.from_keys(
         openalex_key=config.get("OPENALEX_API_KEY"),
         s2_key=config.get("S2_API_KEY"),
         cache=FullTextCache(cache),
         http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE,
                             request_source="jev-lab"),
-    ), None)
+    ), None, retriever=retriever)
 
 
 def _audited_transport(transport):
@@ -315,5 +316,6 @@ class Lab:
 def live_components(config, request_cap, cache):
     if type(request_cap) is not int or request_cap < 1:
         raise ValueError("真實實驗須設定正整數的請求上限。")
-    return (OpenRouterTransport(config.get("OPENROUTER_API_KEY", ""), max_requests=request_cap, retries=0),
-            formal_provider(config, cache))
+    transport = OpenRouterTransport(config.get("OPENROUTER_API_KEY", ""), max_requests=request_cap, retries=0)
+    retriever = HybridRetriever(transport, RetrievalCache(cache / f"{VERSION}.sqlite3"))
+    return transport, formal_provider(config, cache, retriever)

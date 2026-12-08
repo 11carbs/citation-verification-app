@@ -223,8 +223,8 @@ def render():
                             key=f"lab_limit_{identity[1]}")
     cap, confirmed = 0, simulated
     if not simulated:
-        cap = st.number_input("本次 OpenRouter HTTP 請求上限（Q1 和 Q2 合計）", 1, 1000, 10)
-        confirmed = st.checkbox("允許這次取證及模型請求，可能產生費用", value=False,
+        cap = st.number_input("本次 OpenRouter HTTP 請求上限（Q1、全文檢索及 Q2 合計）", 1, 1000, 10)
+        confirmed = st.checkbox("允許將清理後的被引正文分批送往 OpenRouter 並執行模型判斷", value=False,
                                 key=f"lab_live_confirm_{identity[1]}")
     execute = st.button("執行／續跑實驗", type="primary", disabled=not (active and confirmed and count))
     classify = st.button("只用已保存結果重新分類", disabled=not active)
