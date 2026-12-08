@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from src.results_dashboard import (
-    classify_results, count_categories, count_evidence, count_judgments, count_sources,
+    CategoryCounts, classify_results, count_categories, count_evidence, count_judgments, count_sources,
     evidence_statuses, source_statuses, unverifiable_reasons,
 )
 
@@ -164,6 +164,26 @@ def test_the_five_cards_partition_the_total_and_the_percentages_add_up():
     assert [value for _, value, _ in cards] == [5, 2, 1, 1, 1]
     assert [share for _, _, share in cards[1:]] == [40.0, 20.0, 20.0, 20.0]
     assert sum(share for _, _, share in cards[1:]) == 100.0
+
+    summary = counts.as_summary_cards()
+    assert summary == [
+        ("總計", 5, 100.0),
+        ("正確", 2, 40.0),
+        ("錯誤", 2, 40.0),
+        ("無法查核", 1, 20.0),
+    ]
+
+
+def test_summary_uses_completed_count_as_denominator_without_changing_detail():
+    counts = CategoryCounts(total=91, supported=2, minor=7, major=6,
+                            unverifiable=20, not_run=56)
+    assert counts.as_summary_cards() == [
+        ("總計", 91, 100.0),
+        ("正確", 2, 5.7),
+        ("錯誤", 13, 37.1),
+        ("無法查核", 20, 57.1),
+    ]
+    assert [value for _, value, _ in counts.as_cards()] == [91, 2, 7, 6, 20]
 
 
 def test_pairs_that_were_never_sent_for_comparison_are_not_counted_against_the_total():
