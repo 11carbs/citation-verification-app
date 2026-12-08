@@ -151,6 +151,16 @@ class CategoryCounts:
             (UNVERIFIABLE, self.unverifiable, self.share(self.unverifiable)),
         ]
 
+    def as_summary_cards(self) -> list[tuple[str, int, float]]:
+        """Aggregate the two error labels for the summary without changing row data."""
+        errors = self.minor + self.major
+        return [
+            ("總計", self.total, 100.0 if self.total else 0.0),
+            ("正確", self.supported, self.share(self.supported)),
+            ("錯誤", errors, self.share(errors)),
+            (UNVERIFIABLE, self.unverifiable, self.share(self.unverifiable)),
+        ]
+
 
 @dataclass(frozen=True)
 class JudgmentCounts:

@@ -113,7 +113,7 @@ def test_an_unreadable_upload_never_falls_back_to_the_pasted_demo_text(tmp_path,
     assert app.session_state["paper_extraction"] is None
 
 
-def test_comparing_shows_the_five_summary_cards_and_the_per_row_table(tmp_path, monkeypatch):
+def test_comparing_shows_four_summary_cards_and_the_per_row_table(tmp_path, monkeypatch):
     app = uploaded(tmp_path, monkeypatch, claims=2)
 
     start_button(app).click().run()
@@ -121,6 +121,10 @@ def test_comparing_shows_the_five_summary_cards_and_the_per_row_table(tmp_path, 
     assert not app.exception
     assert app.session_state["paper_review"] is not None
     page = "\n".join(texts(app, "markdown"))
+    summary_cards = [text for text in texts(app, "markdown") if "font-size:2.4rem" in text]
+    assert len(summary_cards) == 4
+    assert all(name in "\n".join(summary_cards) for name in ("總計", "正確", "錯誤", "無法查核"))
+    assert all(name not in "\n".join(summary_cards) for name in ("輕微錯誤", "嚴重錯誤"))
     for name in ("總計", "確定支持", "輕微錯誤", "嚴重錯誤", "無法查核"):
         assert name in page
     # 逐筆表是自己畫的 HTML 表，四個欄位名稱都要在
@@ -368,7 +372,8 @@ def test_the_pairs_that_were_not_run_are_reported_as_not_yet_run(tmp_path, monke
 
     assert not app.exception
     # 尚未執行是進度，不可以併進「無法查核」那一格，也不在原因分布表裡
-    assert any("尚未執行 2 筆不計入四格" in text for text in texts(app, "info"))
+    assert any("尚未執行 2 筆已計入總計，但不計入百分比或判斷結果" in text
+               for text in texts(app, "info"))
     reasons = [frame.value for frame in app.dataframe if "原因" in str(frame.value)]
     assert not any("尚未執行" in str(frame) for frame in reasons)
 

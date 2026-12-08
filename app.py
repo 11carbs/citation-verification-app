@@ -59,6 +59,8 @@ PAPER_UPLOAD_MB = 30
 # 結果頁四個類別的顏色。沿用既有結果表的支持分級配色，一頁不要有兩種綠。
 CATEGORY_TONES = {
     "總計": ("#F2F4F7", "#17243B"),
+    "正確": ("#E8F5E9", "#1B5E20"),
+    "錯誤": ("#FDECEC", "#B42318"),
     "確定支持": ("#E8F5E9", "#1B5E20"),
     "輕微錯誤": ("#FFF3E0", "#A65300"),
     "嚴重錯誤": ("#FDECEC", "#B42318"),
@@ -421,7 +423,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
 
 
 def category_cards(cards) -> None:
-    """五格計數卡：總計與四個類別，每格下方附百分比。"""
+    """Four summary cards; detailed results retain their original categories."""
 
     columns = st.columns(len(cards))
     for column, (label, value, share) in zip(columns, cards):
@@ -757,7 +759,7 @@ if _review is not None:
         _categories = ("支持", "不確定", "不支持", UNVERIFIABLE) if _direct else CATEGORIES
         _cards = [(name, value, share) for name, (_, value, share) in
                   zip(("總計", *_categories), _counts.as_cards())]
-        category_cards(_cards)
+        category_cards(_counts.as_summary_cards())
         if _direct:
             _cost = ((_review.get("summary") or {}).get("efficiency") or {}).get("methods", {}).get(_method, {})
             if _cost:
@@ -766,8 +768,8 @@ if _review is not None:
                            f"模型耗時 {_cost['llm_seconds']:.2f} 秒，已回報費用 US$ {_api['known_usd']:.6f}。"
                            + ("部分費用未回報。" if _api["incomplete_cost"] else ""))
         if _counts.not_run:
-            st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，上面四格的百分比以已執行的筆數為分母。"
-                    f"尚未執行 {_counts.not_run} 筆不計入四格——還沒跑到是進度，不是查不到。"
+            st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，正確、錯誤與無法查核的百分比以已執行的筆數為分母。"
+                    f"尚未執行 {_counts.not_run} 筆已計入總計，但不計入百分比或判斷結果——還沒跑到是進度，不是查不到。"
                     "調高「本次查核幾筆」再按一次就會接著做。")
         if not _direct:
             st.caption("⚠️ 自動判斷可能出錯，請再人工確認。「嚴重錯誤」不一定代表作者引用有誤，仍需對照原文。"
@@ -778,7 +780,7 @@ if _review is not None:
                        "目前「輕微錯誤」對應模型的 uncertain、「嚴重錯誤」對應 unsupported。")
         if _review_pairs:
             st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
-                       "也不計入上面五格（五格的分母是送去比對的 "
+                       "也不計入上面四格（百分比的分母是已執行的筆數；總計是送去比對的 "
                        f"{_total} 筆）。")
         _reasons = unverifiable_reasons(_outcomes)
         if _reasons:
