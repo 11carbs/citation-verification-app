@@ -56,7 +56,8 @@ class _Mention:
     note_key: str = ""
     target_id: str = ""
     first_author: str = ""
-    second_author: str = ""
+    coauthors: tuple[str, ...] = ()
+    first_initials: str = ""
     year: str = ""
     author_form: str = ""
     unparsed: bool = False
@@ -65,7 +66,7 @@ class _Mention:
 
 _REF_HEADING = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:(?:\d+|[IVX]+)[.)]\s+)?"
-    r"(?:references|bibliography|bibliographical references|works cited|參考文獻|参考文献)(?:\*\*)?\s*:?\s*$",
+    r"(?:references|bibliography|bibliographical references|works cited|參考文獻|参考文献|參考資料|参考资料)(?:\*\*)?\s*:?\s*$",
     re.I,
 )
 _NUMERIC_REF = re.compile(r"^\s*(?:\[(?P<bracket>\d+)\]|(?P<plain>[1-9]\d{0,2})[.)])(?:\s+(?P<entry>\S.*))?\s*$")
@@ -98,32 +99,50 @@ _PAREN_NUMERIC = re.compile(r"\((?P<body>\d{1,3}(?:\s*[-–—]\s*\d{1,3})?"
                             r"(?:\s*[,;]\s*\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)*)\)")
 _UNICODE_SUP = re.compile(r"(?<=[.!?。！？])(?P<body>[⁰¹²³⁴⁵⁶⁷⁸⁹]+)(?=[.,;:!?。！？\s]|$)")
 _SUP_TRANSLATION = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+_YEAR = r"(?:(?:18|19|20)\d{2}[a-z]?|n\.\s*d\.)"
 _AUTHOR_REF = re.compile(
-    r"^\s*(?P<authors>[A-ZÀ-ÖØ-Þ][^()\n]{1,450}?)\s*"
-    r"\((?P<year>(?:19|20)\d{2}[a-z]?)\)\s*[.,]?\s+\S",
+    rf"^\s*(?P<authors>[A-ZÀ-ÖØ-Þ\u3400-\u9fff][^()（）\n]{{1,650}}?)(?:\s*\(Eds?\.\)\.?)?\s*"
+    rf"[（(](?P<year>{_YEAR})(?:,\s*[^()（）]+)?[）)]\s*[.,。]?\s*(?=\S)",
     re.I,
 )
+_APA_PERSON_START = re.compile(
+    r"^(?:(?i:van|von|de|da|di|del|la|le|der)\s+)*"
+    r"[A-ZÀ-ÖØ-Þ][a-zA-ZÀ-ÖØ-öø-ÿĀ-ɏ'’\-]+"
+    r"(?:\s+[a-zA-ZÀ-ÖØ-öø-ÿĀ-ɏ'’\-]+){0,5},\s*[A-ZÀ-ÖØ-Þ](?:\.|\s*[-–])"
+)
+_CJK = r"[\u3400-\u9fff]"
+_PDF_PROSE_START = re.compile(r"^[a-zà-öø-ÿ\u3400-\u9fff（(“「]")
 _AUTHOR_LIST_START = re.compile(r"^[A-ZÀ-ÖØ-Þ][\w'’\-]+,\s*[A-Z](?:\.|[A-Z]?\.)")
 _ACL_REF = re.compile(
     r"^\s*(?P<authors>[A-ZÀ-ÖØ-Þ][^\n]{2,450}?)\.\s+"
     r"(?P<year>(?:19|20)\d{2}[a-z]?)\.\s+\S",
 )
 _SURNAME = (
-    r"(?:(?:van(?:\s+der)?|von|de(?:\s+la)?|del|da|di|le|la)\s+)?"
-    r"[A-ZÀ-ÖØ-Þ][\w'’\-]+"
+    r"(?:(?i:van(?:\s+der)?|von|de(?:\s+la)?|del|da|di|le|la)\s+)?"
+    r"[A-ZÀ-ÖØ-Þ][a-zA-ZÀ-ÖØ-öø-ÿĀ-ɏ'’\-]+"
 )
-_PAREN_CITATION = re.compile(r"(?:\((?P<body>[^()]{1,180})\)|（(?P<wide_body>[^（）]{1,180})）)")
+_INITIAL = r"[A-ZÀ-ÖØ-Þ]\.(?:[-–][A-ZÀ-ÖØ-Þ]\.)?"
+_CITE_NAME = rf"(?:{_INITIAL}\s*)*{_SURNAME}"
+_AUTHOR_JOIN = r"(?:\s*[,，]\s*(?:(?i:and)\s+|&\s*)?|\s+(?i:and)\s+|\s*&\s*|、)"
+_AUTHOR_CITE = rf"(?:{_CITE_NAME})(?:{_AUTHOR_JOIN}(?:{_CITE_NAME}))*|{_CJK}{{2,4}}(?<![等])"
+_ET_AL = r"(?:,?\s+(?i:et\s+al\.)|\s*等人)"
+_YEAR_LIST = rf"{_YEAR}(?:\s*[,，]\s*{_YEAR})*"
+_PAREN_CITATION = re.compile(r"(?:\((?P<body>[^()（）]{1,1200})\)|（(?P<wide_body>[^()（）]{1,1200})）)")
+_CITATION_INTRO = re.compile(r"^\s*(?:(?:see(?: also)?|cf\.|e\.g\.,?)\s+)+", re.I)
+_ORGANIZATION = r"[A-Z][A-Za-z]+(?:\s+(?:[A-Z][A-Za-z]+|on|in|the|of|for)){1,12}"
+_PERIODICAL_ISSUE = re.compile(
+    rf"^(?P<title>{_ORGANIZATION}),\s*\d+(?:\(\d+\))?\.\s+Special Issue\b", re.I,
+)
+_ORG_ITEM = re.compile(
+    rf"^(?P<authors>(?:{_CITE_NAME}\s*&\s*)?{_ORGANIZATION})\s*[,，]\s*(?P<years>{_YEAR_LIST})$"
+)
 _PAREN_ITEM = re.compile(
-    rf"^\s*(?P<first>{_SURNAME})"
-    rf"(?:\s*(?:&|and)\s*(?P<second>{_SURNAME})|\s+et\s+al\.|\s+等人)?"
-    r"\s*[,，]\s*(?P<year>(?:19|20)\d{2}[a-z]?)(?:\s*[,，].*)?$",
-    re.I,
+    rf"^\s*(?P<authors>{_AUTHOR_CITE})(?P<etal>{_ET_AL})?"
+    rf"\s*[,，]\s*(?P<years>{_YEAR_LIST})(?:\s*[,，].*)?$",
 )
 _NARRATIVE = re.compile(
-    rf"\b(?P<first>{_SURNAME})"
-    rf"(?:\s+(?:&|and)\s+(?P<second>{_SURNAME})|\s+et\s+al\.|\s+等人)?"
-    r"\s*[（(](?P<year>(?:19|20)\d{2}[a-z]?)[）)]",
-    re.I,
+    rf"(?<![a-zA-ZÀ-ÖØ-öø-ÿĀ-ɏ])(?P<authors>{_AUTHOR_CITE})(?P<etal>{_ET_AL})?"
+    rf"\s*[（(](?P<years>{_YEAR_LIST})[）)]",
 )
 _QUOTED_EXAMPLE = re.compile(r'(?:“[^”]*”|"[^"]*"|‘[^’]*’)', re.S)
 _EXAMPLE_PREFIX = re.compile(r"(?:for example|e\.g\.|such as|like)\s*,?\s*$", re.I)
@@ -139,7 +158,7 @@ _SECTION_NAME = (
     r"Abstract|Summary|Background|Introduction|Related Work|Literature Review|"
     r"Methods?|Materials and Methods|Methodology|Results?|Results and Discussion|"
     r"Discussion|Conclusions?|Evaluation|Limitations|Future Work|"
-    r"摘要|背景|前言|引言|相關研究|文獻探討|研究方法|方法|結果|討論|結論|限制"
+    r"摘要|背景|前言|引言|緒論|相關研究|文獻探討|研究方法|方法|結果|討論|結論|限制"
 )
 _SECTION_HEADING = re.compile(
     rf"^(?:#{{1,6}}\s*)?(?:\d+(?:\.\d+)*[.)]?\s+)?(?:{_SECTION_NAME})\s*[:：]?\s*$",
@@ -166,11 +185,9 @@ def _lines(document: ConvertedDocument) -> list[_Line]:
 
 def _table_block_ids(document: ConvertedDocument) -> set[str]:
     """Exclude PDF table cells when overlapping text blocks lead to a caption."""
+    excluded = {block.block_id for block in document.blocks if block.locator.endswith("/table")}
     if document.source_format != "pdf":
-        return set()
-    excluded: set[str] = {
-        block.block_id for block in document.blocks if block.locator.endswith("/table")
-    }
+        return excluded
     blocks = [block for block in document.blocks if block.page and block.bbox]
     for caption in blocks:
         if not _TABLE_CAPTION.match(caption.markdown):
@@ -220,14 +237,30 @@ def _locations(lines: list[_Line]) -> tuple[SourceLocation, ...]:
     return tuple(locations)
 
 
+def _open_citation(text: str) -> bool:
+    return (
+        text.count("(") > text.count(")") or text.count("（") > text.count("）")
+        or bool(re.search(r"\bet\s+al\.$", text, re.I))
+    )
+
+
 def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     paragraphs: list[_Paragraph] = []
     current: list[_Line] = []
     for original in [*lines, _Line("", "", "", 0, None, None)]:
-        heading = bool(_SECTION_HEADING.fullmatch(original.text.strip())
-                       or (original.page is not None
-                           and _LETTERED_PDF_HEADING.fullmatch(original.text.strip())))
+        heading = bool(
+            (original.page is None or original.line_number == 1
+             or (current and re.search(r"[.!?。！？]\s*$", current[-1].text)))
+            and (_SECTION_HEADING.fullmatch(original.text.strip())
+                 or (original.page is not None
+                     and (_LETTERED_PDF_HEADING.fullmatch(original.text.strip())
+                          or re.fullmatch(r"\d+(?:\.\d+){1,4}\s+[\u3400-\u9fff][^。！？；\[\]()]{1,45}",
+                                          original.text.strip()))))
+        )
         previous = current[-1] if current else None
+        citation_continues = bool(previous and previous.page and _open_citation(
+            " ".join(item.text.strip() for item in current[-8:]),
+        ))
         bridge_blocks = bool(
             previous and original.text.strip() and not heading
             and original.block_id != previous.block_id
@@ -235,8 +268,13 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
             and previous.bbox and original.bbox
             and abs(previous.bbox[0] - original.bbox[0]) < 30
             and -3 <= original.bbox[1] - previous.bbox[3] <= 19
-            and re.match(r"^[a-zà-öø-ÿ]", original.text.strip())
-            and not re.search(r"[.!?。！？]\s*$", previous.text.strip())
+            and (not re.search(_CJK, original.text)
+                 or original.bbox[0] <= previous.bbox[0] + 5)
+            and not _SECTION_HEADING.fullmatch(previous.text.strip())
+            and (citation_continues or _PDF_PROSE_START.match(original.text.strip())
+                 or (re.search(_CJK, previous.text)
+                     and re.match(r"^[A-ZÀ-ÖØ-Þ]", original.text.strip())))
+            and (citation_continues or not re.search(r"[.!?。！？]\s*$", previous.text.strip()))
             and not re.match(r"^(?:Table|Figure|Fig\.|Source|Note)\b", original.text.strip(), re.I)
         )
         if (not original.text.strip() or heading
@@ -244,7 +282,7 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                     and not bridge_blocks)):
             if current:
                 paragraphs.append(_Paragraph(
-                    " ".join(" ".join(item.text.strip() for item in current).split()),
+                    _join_prose_lines(current),
                     tuple(dict.fromkeys(item.block_id for item in current)), _locations(current),
                     tuple(current),
                 ))
@@ -264,8 +302,10 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     remove: set[int] = set()
     for index, paragraph in enumerate(paragraphs):
         last = paragraph.lines[-1]
+        citation_continues = _open_citation(paragraph.text)
         if (last.page is None or last.bbox is None or last.bbox[3] < 680
-                or last.bbox[0] >= 200 or re.search(r"[.!?。！？]\s*$", paragraph.text)):
+                or last.bbox[0] >= 200
+                or (not citation_continues and re.search(r"[.!?。！？]\s*$", paragraph.text))):
             continue
         continuation = next((j for j in range(index + 1, len(paragraphs))
                              if j not in remove
@@ -280,6 +320,8 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                              and paragraphs[j].lines[0].bbox[1] < last.bbox[1] - 10
                              and len(paragraphs[j].text) > 20
                              and (re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)
+                                  or (citation_continues and re.match(
+                                      rf"^(?:{_SURNAME}[,;]|[（(]?(?:{_YEAR}))", paragraphs[j].text))
                                   or (paragraph.text.endswith("-")
                                       and re.match(r"^[A-Za-zÀ-ÖØ-öø-ÿ]", paragraphs[j].text)))), None)
         if continuation is None:
@@ -292,7 +334,7 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
             keep = bool(left and right and _pdf_keep_hyphen(left[1], right[1], set()))
             combined = paragraph.text + next_text if keep else paragraph.text[:-1] + next_text
         else:
-            combined = paragraph.text + " " + next_text
+            combined = _join_prose_lines(list(merged_lines))
         paragraphs[index] = _Paragraph(
             combined,
             tuple(dict.fromkeys(line.block_id for line in merged_lines)),
@@ -308,12 +350,14 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
     for index, paragraph in enumerate(paragraphs):
         last = paragraph.lines[-1]
         hyphenated = paragraph.text.endswith("-")
+        citation_continues = _open_citation(paragraph.text)
+        url_wrap = paragraph.text.endswith(("https://", "http://"))
         grammatical = bool(re.search(
             r"\b(?:are|is|were|was|with|and|of|to|the|for)\s*$",
             paragraph.text, re.I))
         top_of_page = bool(last.bbox and last.bbox[3] >= 680)
         if (not last.bbox or last.page is None or last.bbox[3] < 680
-                or re.search(r"[.!?。！？]\s*$", paragraph.text)
+                or (not citation_continues and re.search(r"[.!?。！？]\s*$", paragraph.text))
                 or not (hyphenated or grammatical or top_of_page)):
             continue
         next_page = last.page + 1
@@ -321,11 +365,21 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
                              if j not in remove
                              and paragraphs[j].lines[0].page == next_page
                              and (hyphenated or grammatical or (
+                                 url_wrap and paragraphs[j].lines[0].bbox
+                                 and paragraphs[j].lines[0].bbox[1] < 140
+                                 and re.match(r"[\w.-]+\.[a-z]{2,}\b", paragraphs[j].text)
+                             ) or (
                                  paragraphs[j].lines[0].bbox
                                  and paragraphs[j].lines[0].bbox[1] < 140
                                  and abs(paragraphs[j].lines[0].bbox[0] - last.bbox[0]) < 35))
                              and (len(paragraphs[j].text) > 20
-                                  and re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)
+                                  and (re.match(r"^[a-zà-öø-ÿ]", paragraphs[j].text)
+                                       or (citation_continues and re.match(
+                                           rf"^(?:{_SURNAME}[,;]|[（(]?(?:{_YEAR}))", paragraphs[j].text))
+                                  or (citation_continues and re.match(
+                                      rf"^(?:{_SURNAME}[,;]|[（(]?(?:{_YEAR}))", paragraphs[j].text))
+                                       or (re.search(_CJK, paragraph.text)
+                                           and _PDF_PROSE_START.match(paragraphs[j].text)))
                                   or (grammatical and last.bbox[0] >= 200
                                       and paragraphs[j].lines[0].bbox
                                       and paragraphs[j].lines[0].bbox[0] < 190
@@ -335,13 +389,15 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
             continue
         merged_lines = paragraph.lines + paragraphs[continuation].lines
         next_text = paragraphs[continuation].text
-        if hyphenated:
+        if url_wrap:
+            combined = paragraph.text + next_text
+        elif hyphenated:
             left = re.search(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)-$", paragraph.text)
             right = re.match(r"([A-Za-zÀ-ÖØ-öø-ÿ]+)", next_text)
             keep = bool(left and right and _pdf_keep_hyphen(left[1], right[1], set()))
             combined = paragraph.text + next_text if keep else paragraph.text[:-1] + next_text
         else:
-            combined = paragraph.text + " " + next_text
+            combined = _join_prose_lines(list(merged_lines))
         paragraphs[index] = _Paragraph(
             combined,
             tuple(dict.fromkeys(line.block_id for line in merged_lines)),
@@ -349,6 +405,19 @@ def _paragraphs(lines: list[_Line]) -> list[_Paragraph]:
         )
         remove.add(continuation)
     return [paragraph for index, paragraph in enumerate(paragraphs) if index not in remove]
+
+
+def _join_prose_lines(lines: list[_Line]) -> str:
+    text = ""
+    for line in lines:
+        part = " ".join(line.text.split())
+        if text and part:
+            if (line.page is None
+                    or not re.search(rf"{_CJK}$", text)
+                    or not re.match(_CJK, part)):
+                text += " "
+        text += part
+    return text
 
 
 def _segment_locations(paragraph: _Paragraph, start: int | None,
@@ -359,16 +428,24 @@ def _segment_locations(paragraph: _Paragraph, start: int | None,
     offset = 0
     for line in paragraph.lines:
         normalized = " ".join(line.text.split())
-        line_end = offset + len(normalized)
-        if start < line_end and end > offset:
+        line_start = paragraph.text.find(normalized, offset)
+        if line_start < 0:
+            return paragraph.source_locations
+        line_end = line_start + len(normalized)
+        if start < line_end and end > line_start:
             selected.append(line)
-        offset = line_end + 1
+        offset = line_end
     return _locations(selected) or paragraph.source_locations
 
 
 def _authors(prefix: str) -> tuple[str, ...]:
     # APA entries usually have "Surname, I." for every author.
     names = re.findall(rf"\b({_SURNAME}),\s*[A-Z]\.", prefix, re.I)
+    if names:
+        if organization := re.search(rf"&\s*({_ORGANIZATION})\.?\s*$", prefix):
+            names.append(organization[1])
+    elif re.fullmatch(rf"{_ORGANIZATION}\.?", prefix):
+        return (prefix.rstrip("."),)
     if not names:
         names = re.findall(r"\b([A-ZÀ-ÖØ-Þ][\w'’\-]+)\b", prefix, re.I)
         names = [name for name in names if name.casefold() not in {"and", "et", "al"}]
@@ -396,12 +473,30 @@ def _reference(raw: str, ref_id: str, locations: tuple[SourceLocation, ...],
                                     flags=re.I)[0]
             years = re.findall(r"(?<!\d)(?:19|20)\d{2}(?=[;.,])", bibliography)
             year = years[-1] if years else ""
+    title = extract_reference_title(raw, ref_id=ref_id, year=year)
+    if issue := _PERIODICAL_ISSUE.match(raw):
+        title = issue["title"]
+    names = ((_acl_authors(author_prefix) if acl else _authors(author_prefix))
+             if author_prefix else ())
+    if not names and ref_id.startswith("ref_n_") and title:
+        text = re.sub(r"^(?:\[\d+\]|\d+[.)])\s*", "", raw)
+        prefix, separator, tail = text.partition(title)
+        prefix = prefix.strip(" ,，.。‘“\"")
+        if separator and prefix:
+            names = tuple(name.strip() for name in re.split(
+                r"[,，、]\s*|\s+and\s+|\s*&\s*|(?<=[\u3400-\u9fff])[及與](?=[\u3400-\u9fff])",
+                prefix,
+            ) if name.strip())
+        if not year:
+            content = re.split(r"\[?Access(?:ed)?\s*:|\bdoi:", tail, maxsplit=1, flags=re.I)[0]
+            content = _URL.sub("", content)
+            years = re.findall(r"(?<![\w/.–—-])(?:18|19|20)\d{2}(?![\d/–—-]|\.\d)", content)
+            year = years[-1] if years else ""
     doi_match = _DOI.search(raw)
     url_match = _URL.search(raw)
     return ReferenceCandidate(
         ref_id=ref_id, raw_text=raw,
-        title=extract_reference_title(raw, ref_id=ref_id, year=year),
-        authors=(_acl_authors(author_prefix) if acl else _authors(author_prefix)) if author_prefix else (),
+        title=title, authors=names,
         year=year, doi=doi_match.group().rstrip(".,)") if doi_match else "",
         url=url_match.group().rstrip(".,)") if url_match else "",
         source_locations=locations,
@@ -429,6 +524,8 @@ def _repair_pdf_reference_url_gaps(raw: str) -> str:
         r"(?=(?:\d{5,}(?!\d)|\d{4}\.[A-Za-z0-9]|[a-z][a-z0-9-]*\.\s*[A-Za-z0-9]))",
         r"\1", raw,
     )
+    raw = re.sub(r"(https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/\d{4})\s*\.\s*(?=\d{4,5}\b)",
+                 r"\1.", raw, flags=re.I)
     raw = re.sub(r"\bhtt-\s+ps://", "https://", raw, flags=re.I)
     raw = re.sub(r"(https?://\S*[/])\s+(?=[A-Za-z0-9])", r"\1", raw, flags=re.I)
     raw = re.sub(r"(https?://\S*[-])\s+(?=[A-Za-z0-9])", r"\1", raw, flags=re.I)
@@ -436,6 +533,9 @@ def _repair_pdf_reference_url_gaps(raw: str) -> str:
         r"(https?://\S+\.)\s+(?=(?:com|org|net|edu|gov|io|ai|app|dev)(?:/|\b)|[A-Za-z0-9-]+\.[A-Za-z]{2,}(?:/|\b))",
         r"\1", raw, flags=re.I,
     )
+    raw = re.sub(r"(https?://(?:www)?)\s+(?=\.?[a-z0-9-]+\.)", r"\1", raw, flags=re.I)
+    raw = re.sub(r"(https?://\S+)\s+(?=\.pdf\b|~\w+/)", r"\1", raw, flags=re.I)
+    raw = re.sub(r"(\b10\.\d{4,9}/\S+)\s+(?=\.(?:\d|[a-z]+\d))", r"\1", raw, flags=re.I)
     return raw
 
 
@@ -454,7 +554,7 @@ def _join_reference_lines(lines: list[_Line]) -> str:
         if line.page is not None and ending and beginning:
             left, right = ending["left"], beginning["right"]
             url = re.search(r"https?://\S*$", result[:ending.start()], re.I)
-            separator = "-" if url or _pdf_keep_hyphen(left, right, known) else ""
+            separator = "-" if url or left.lower().endswith("ly") or _pdf_keep_hyphen(left, right, known) else ""
             result = result[:-1] + separator + part
         else:
             result = f"{result} {part}" if result else part
@@ -473,10 +573,21 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
         line.block_id for line in lines
         if re.match(r"^PLOS ONE\s*\|\s*https?://doi\.org/", line.text.strip(), re.I)
     }
-    first_entry = next((line.text.strip() for line in lines if line.text.strip()), "")
-    numeric_style = (bool(_NUMERIC_REF.match(first_entry))
-                     or sum(bool(_NUMERIC_REF.match(line.text.strip()))
-                            for line in lines[:30]) >= 2)
+    numbers = [_NUMERIC_REF.match(line.text.strip()) for line in lines[:35]]
+    numbers = [match for match in numbers if match and re.match(
+        r"^(?!doi\b|https?://)\D", match["entry"] or "", re.I,
+    )]
+    first = next((line.text.strip() for line in lines if line.text.strip()), "")
+    numeric_style = bool(
+        _NUMERIC_REF.match(first) and (first.startswith("[") or first in {"1.", "1)"}
+                                      or re.match(r"^\d+[.)]\s+(?!doi\b|https?://)\D", first, re.I))
+        or len(numbers) >= 2
+    )
+    apa_style = not numeric_style and sum(
+        bool(_APA_PERSON_START.match(line.text.strip())) for line in lines[:45]
+    ) >= 2 and any(
+        re.search(rf"[（(]{_YEAR}[）)]", line.text, re.I) for line in lines
+    )
     structural_style = sum(bool(_STRUCT_REF.match(line.text.strip())) for line in lines[:30]) >= 2
     acl_style = any(_ACL_REF.match(line.text.strip()) for line in lines[:3])
     first_x = next((line.bbox[0] for line in lines if line.bbox and line.line_number == 1), None)
@@ -494,7 +605,7 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
             if sum(abs(position - candidate) < 4 for position in far) >= 4:
                 column_bases.append(candidate)
     layout_style = bool(
-        first_x is not None and not (numeric_style or structural_style or acl_style)
+        first_x is not None and not (numeric_style or structural_style or acl_style or apa_style)
         and sum(bool(line.bbox and line.line_number == 1
                      and abs(line.bbox[0] - first_x) < 3) for line in lines[:45]) >= 4
         and sum(bool(line.bbox and line.line_number == 1
@@ -554,7 +665,9 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
             continue
         if _REFERENCE_END_HEADING.fullmatch(text):
             break
-        if _REFERENCE_END_NOTICE.match(text):
+        if _REFERENCE_END_NOTICE.match(text) or (
+            current and re.match(r"^(?:Received|Accepted)\s+[A-Z][a-z]+\s+\d", text)
+        ):
             break
         next_line = lines[index + 1] if index + 1 < len(lines) else None
         if (entries and line.page is not None and (
@@ -582,8 +695,25 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
         if number and number["plain"] and (number["entry"] or "").lower().startswith(("http://", "https://")):
             number = None  # A DOI/URL line fragment is not a new reference.
         structural = None if number else _STRUCT_REF.match(text)
-        author = None if numeric_style or structural_style or acl_style or number or structural else _AUTHOR_REF.match(text)
-        apa_lookahead = _join_reference_lines(lines[index:index + 7])
+        author = None
+        if not (numeric_style or structural_style or acl_style or number or structural):
+            if not apa_style or _APA_PERSON_START.match(text) or (
+                _AUTHOR_REF.match(text) and re.match(
+                    rf"^(?!{_INITIAL}\s*[（(])[^(),，]{{3,150}}\.\s*[（(]{_YEAR}", text, re.I,
+                )
+            ) or re.match(rf"^{_CJK}{{2,12}}\s*[（(]{_YEAR}", text, re.I):
+                author = _AUTHOR_REF.match(text)
+                if not author and _APA_PERSON_START.match(text):
+                    window = [line]
+                    for item in lines[index + 1:index + 16]:
+                        if _APA_PERSON_START.match(item.text.strip()) and not (
+                            window[-1].text.rstrip().endswith((",", "&", "…"))
+                        ):
+                            break
+                        window.append(item)
+                        author = _AUTHOR_REF.match(_join_reference_lines(window))
+                        if author:
+                            break
         acl_window = [line]
         for next_line in lines[index + 1:index + 40]:
             if (line.page is not None and next_line.bbox and line.bbox
@@ -594,15 +724,12 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
                 break  # The next outdented PDF block begins another entry.
             acl_window.append(next_line)
         acl_lookahead = _join_reference_lines(acl_window)
-        if not author and not (numeric_style or structural_style or acl_style or number or structural):
-            if _AUTHOR_LIST_START.match(text):
-                author = _AUTHOR_REF.match(apa_lookahead)
         if (author and current and year == author["year"]
                 and not re.search(r"\((?:19|20)\d{2}[a-z]?\)",
                                   " ".join(item.text for item in current), re.I)):
             author = None  # The year belongs to an author list spanning lines.
         acl_author = None
-        if not (numeric_style or structural_style or number or structural or author
+        if not (numeric_style or structural_style or apa_style or number or structural or author
                 or text.lower().endswith("references")):
             continuation_indent = bool(
                 line.bbox and current and current[-1].bbox
@@ -637,7 +764,8 @@ def _parse_references(lines: list[_Line]) -> tuple[ReferenceCandidate, ...]:
             layout_style and line.bbox and line.line_number == 1
             and any(abs(line.bbox[0] - base) < 4 for base in column_bases)
         )
-        if number or structural or author or acl_author or layout_start:
+        issue_entry = apa_style and _PERIODICAL_ISSUE.match(text)
+        if number or structural or author or acl_author or layout_start or issue_entry:
             flush()
             current = [line]
             layout = bool(layout_start and not (number or structural or author or acl_author))
@@ -693,7 +821,8 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
         key = (mention.unparsed, mention.marker if mention.unparsed else "",
                mention.number, mention.note_key, mention.target_id,
                mention.first_author.casefold(),
-               mention.second_author.casefold(), mention.year, mention.author_form)
+               tuple(name.casefold() for name in mention.coauthors), mention.first_initials,
+               mention.year, mention.author_form)
         if key not in seen:
             found.append(mention)
             seen.add(key)
@@ -766,14 +895,30 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
         add(_Mention(match.group(), start=match.start(), note_key=match["key"]))
     for match in _STRUCT_MARKER.finditer(segment):
         add(_Mention(match.group(), start=match.start(), target_id=match["key"]))
+    def add_authors(parsed: re.Match, marker: str, start: int, *, organization: bool = False) -> None:
+        first, *others = re.split(_AUTHOR_JOIN, parsed["authors"])
+        initials = "".join(re.findall(r"[A-ZÀ-ÖØ-Þ](?=\.)", first))
+        first = re.sub(rf"^(?:{_INITIAL}\s*)+", "", first)
+        year_parts = re.split(r"\s*[,，]\s*", parsed["years"])
+        for year in year_parts:
+            add(_Mention(marker, start=start, first_author=first, coauthors=tuple(others),
+                         first_initials=initials, year=re.sub(r"\s+", "", year),
+                         author_form="organization" if organization else
+                         "et_al" if parsed["etal"] else
+                         "two" if len(others) == 1 else "listed" if others else "single"))
+
     for match in _PAREN_CITATION.finditer(segment):
-        for item in (match["body"] or match["wide_body"]).split(";"):
-            if parsed := _PAREN_ITEM.fullmatch(item.strip()):
-                add(_Mention(match.group(), start=match.start(), first_author=parsed["first"],
-                             second_author=parsed["second"] or "", year=parsed["year"],
-                             author_form=("two" if parsed["second"] else "et_al"
-                                          if re.search(r"\bet\s+al\.|等人", item, re.I)
-                                          else "single")))
+        items = re.split(
+            rf"[;；]|(?<=[0-9]),\s+and\s+(?=[A-Z][^;；]*,\s*{_YEAR})",
+            match["body"] or match["wide_body"],
+        )
+        for item in items:
+            item = _CITATION_INTRO.sub("", item.strip())
+            item = re.sub(r"^special issues? of\s+", "", item, flags=re.I)
+            if parsed := _PAREN_ITEM.fullmatch(item):
+                add_authors(parsed, match.group(), match.start())
+            elif parsed := _ORG_ITEM.fullmatch(item):
+                add_authors(parsed, match.group(), match.start(), organization=True)
             elif (_LIKELY_AUTHOR_YEAR.fullmatch(item.strip())
                   and not item.strip().split()[0].isupper()):
                 add(_Mention(item.strip(), start=match.start(), unparsed=True))
@@ -790,11 +935,7 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
             # "Wadden et al. (2020) [8]" and "Jurgens et al. (2018)
             # taxonomy [13]" each point to one numbered bibliography entry.
             continue
-        add(_Mention(match.group(), start=match.start(), first_author=match["first"],
-                     second_author=match["second"] or "", year=match["year"],
-                     author_form=("two" if match["second"] else "et_al"
-                                  if re.search(r"\bet\s+al\.|等人", match.group(), re.I)
-                                  else "single")))
+        add_authors(match, match.group(), match.start())
     illustrative_spans = [
         (quote.start(), quote.end()) for quote in _QUOTED_EXAMPLE.finditer(segment)
         if _EXAMPLE_PREFIX.search(segment[:quote.start()])
@@ -821,11 +962,27 @@ def _candidates(mention: _Mention, refs: tuple[ReferenceCandidate, ...]) -> list
     # ACL entries may give a full name ("Teixeira da Silva") while the
     # in-text citation uses only the family name ("da Silva").
     first = re.sub(r"['’]s$", "", mention.first_author.casefold().split()[-1])
-    second = mention.second_author.casefold().split()[-1] if mention.second_author else ""
-    matches = [ref for ref in refs if ref.year.casefold() == mention.year.casefold()
-            and ref.authors and ref.authors[0].casefold().split()[-1] == first
-            and (not second or len(ref.authors) > 1
-                 and ref.authors[1].casefold().split()[-1] == second)]
+    coauthors = tuple(name.casefold().split()[-1] for name in mention.coauthors)
+    matches = [ref for ref in refs if re.sub(r"\s+", "", ref.year.casefold()) == mention.year.casefold()
+               and ref.authors and ref.authors[0].casefold().split()[-1] == first
+               and tuple(name.casefold().split()[-1]
+                         for name in ref.authors[1:1 + len(coauthors)]) == coauthors]
+    if mention.author_form == "organization":
+        cited = tuple(name.casefold() for name in (mention.first_author, *mention.coauthors))
+        matches = [ref for ref in matches if all(
+            (actual.casefold() == expected or
+             actual.casefold().split()[-1] == expected and index == 0 and len(cited) > 1)
+            for index, (actual, expected) in enumerate(zip(ref.authors, cited, strict=False))
+        )]
+    if mention.first_initials:
+        identified = []
+        for ref in matches:
+            byline = re.match(r"^[^,]+,\s*((?:[A-ZÀ-ÖØ-Þ]\.[\s\-–]*)+)", ref.raw_text)
+            if byline and not "".join(re.findall(r"[A-ZÀ-ÖØ-Þ]", byline[1])).startswith(
+                    mention.first_initials):
+                continue
+            identified.append(ref)
+        matches = identified
     if len(matches) > 1:
         exact = [ref for ref in matches if
                  (mention.author_form == "two" and len(ref.authors) == 2)
@@ -838,6 +995,18 @@ def _candidates(mention: _Mention, refs: tuple[ReferenceCandidate, ...]) -> list
 def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     """Extract explicit cited claims and their own bibliography entries."""
     all_lines = _lines(document)
+    if document.source_format == "pdf":
+        # A narrow vertical margin notice can span many paragraphs. Keep the
+        # original conversion available while ignoring it in the citing paper.
+        block_text = {block.block_id: block.markdown for block in document.blocks}
+        all_lines = [
+            line for line in all_lines if not line.bbox or not (
+                (line.bbox[0] < 45 and line.bbox[2] - line.bbox[0] < 15
+                 and line.bbox[3] - line.bbox[1] > 150)
+                or (line.bbox[1] < 65 and re.fullmatch(r"\d{1,4}\s+[A-Z][A-Z ]+",
+                    block_text[line.block_id]))
+            )
+        ]
     note_lines = [line for line in all_lines if _NOTE_REF.match(line.text)]
     lines = [line for line in all_lines if not _NOTE_REF.match(line.text)]
     headings = [index for index, line in enumerate(lines) if _REF_HEADING.fullmatch(line.text)]
@@ -877,6 +1046,11 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
             f"已排除 {len(table_blocks)} 個表格文字區塊，避免將資料集範例當成本文引用。",
         ))
     pairs: list[CitationHandoff] = []
+    for ref in references:
+        if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", ref.raw_text):
+            issues.append(ExtractionIssue(
+                "REFERENCE_ENCODING", f"{ref.ref_id} 的書目含無法還原的字元，請核對原文。",
+            ))
     for ref in incomplete_references:
         issues.append(ExtractionIssue(
             "INCOMPLETE_REFERENCE_ENTRY",
@@ -933,12 +1107,25 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                                               f"無法安全解析引用標記 {marker}，需人工確認。"))
             if not mentions:
                 continue
+            assertion = segment
+            spans = {(mention.start, mention.start + len(mention.marker))
+                     for mention in mentions if segment.startswith(mention.marker, mention.start)}
+            for left, right in sorted(spans, reverse=True):
+                assertion = assertion[:left] + " " + assertion[right:]
+            marker_only = not any(char.isalpha() for char in assertion)
+            if marker_only:
+                issues.append(ExtractionIssue(
+                    "CITATION_WITHOUT_CLAIM", "發現引用標記，但無法確認對應的正文陳述。",
+                ))
             claim_number += 1
             claim_id = f"claim_{claim_number:04d}"
             claim_locations = _segment_locations(paragraph, start if start >= 0 else None, end)
             for mention in mentions:
                 candidates = [] if mention.unparsed else _candidates(mention, references)
-                if mention.unparsed:
+                if marker_only:
+                    status, reference, candidate_ids = "unparsed", None, ()
+                    message = "引用標記附近沒有可確認的查核陳述。"
+                elif mention.unparsed:
                     status, reference, candidate_ids = "unparsed", None, ()
                     message = f"無法判定 {mention.marker} 的引用格式或對應 ref。"
                 elif len(candidates) == 1:

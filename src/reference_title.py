@@ -11,7 +11,7 @@ _YEAR_AFTER_AUTHORS = re.compile(
     r"\b(?:19|20)\d{2}[a-z]?\.\s+(?!doi\b|https?://|url\b|available\b)(?=\S)",
     re.I,
 )
-_APA_YEAR = re.compile(r"\((?:19|20)\d{2}[a-z]?\)\.\s+(?=\S)", re.I)
+_APA_YEAR = re.compile(r"[（(](?:(?:18|19|20)\d{2}[a-z]?|n\.\s*d\.)(?:,\s*[^()（）]+)?[）)][.。]\s*(?=\S)", re.I)
 _BYLINE_END = re.compile(
     r"\.\s+(?=(?:[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ\w’'-]{1,}|A\s+[a-z]))"
     r"|(?<=[A-Z])\.\s+(?=[a-z][a-z-]{4,})"
@@ -36,18 +36,33 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
     Unrecognized entries remain empty rather than supplying a wrong search key.
     """
     text = _NUMBER.sub("", " ".join(raw.split()))
-    quoted = _QUOTED.search(text)
+    apa = _APA_YEAR.search(text) if not ref_id.startswith("ref_n_") else None
+    quoted = _QUOTED.search(text) if not apa else None
     if quoted:
         return _clean(quoted.group("title") or quoted.group("single"))
 
     start = None
     if ref_id.startswith("ref_n_"):
+        if thesis := re.match(
+            r"^[\u3400-\u9fff、及和與，, ]+?[，,]\s*(.+?)[，,]\s*"
+            r"(?:碩士|博士|硕士)論?文", text,
+        ):
+            return _clean(thesis[1])
+        if website := re.fullmatch(
+            r"([^，,]{2,160})[，,]\s*https?://\S+(?:\s+\[(?:Access|Retrieved)[^]]+\])?",
+            text, re.I,
+        ):
+            return _clean(website[1])
+        if book := re.fullmatch(
+            r"[^,]+,\s*([^,]{5,}),\s*[^,]+,\s*(?:18|19|20)\d{2}\.?", text,
+        ):
+            return _clean(book[1])
         # Do this before the author-year fallback: a Vancouver reference can
         # end with "2005. https://...", which is not its title.
         if match := _BYLINE_END.search(text):
             start = match.end()
-    elif match := _APA_YEAR.search(text):
-        start = match.end()
+    elif apa:
+        start = apa.end()
     elif match := _YEAR_AFTER_AUTHORS.search(text):
         # ACL-style: authors. 2024. Title. Venue.
         start = match.end()
@@ -58,6 +73,13 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
     if start is None:
         return ""
     remainder = text[start:]
+    # Edition and report identifiers belong to the raw entry. Internal periods
+    # in these parentheticals must not leave a partial word in the title.
+    if apa and (suffix := re.search(
+        r"\s+\((?:(?:Tech\.\s*)?Rep\.\s*No\.\s*[^()]+|\d+(?:st|nd|rd|th)\s+ed\.)\)\.",
+        remainder, re.I,
+    )):
+        remainder = remainder[:suffix.start()]
     if match := _AFTER_QUESTION_VENUE.search(remainder):
         title = remainder[:match.start()]
     elif match := _VENUE.search(remainder):
@@ -67,7 +89,7 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
     title = _DATE_TAIL.sub("", title)
     title = re.sub(r"\s+(?:19|20)\d{2}[a-z]?\.?$", "", title, flags=re.I)
     title = _clean(title)
-    if (len(title) < 4 or not re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]", title)
+    if (len(title) < 4 or not re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ\u3400-\u9fff]", title)
             or re.match(r"^(?:https?://|doi:|PMID:)", title, re.I)):
         return ""
     return title

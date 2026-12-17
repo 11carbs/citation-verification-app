@@ -54,7 +54,7 @@ _BRACKET_GROUP_RE = re.compile(
     r")\s*\]"
 )
 _SENTENCE_BOUNDARY_RE = re.compile(
-    r"(?<=[.!?。！？])(?:\s+|(?=(?:In contrast|Conversely|However)\b))"
+    r"(?<=[。！？；])\s*|(?<=[.!?])(?:\s+|(?=(?:In contrast|Conversely|However)\b))"
 )
 _CITED_CLAUSE_BOUNDARY_RE = re.compile(
     r"(?<=\])\s*(?:,\s+(?:while|whereas)\s+|,?\s+(?P<and>and)\s+|;\s+)", re.I,
@@ -263,13 +263,21 @@ def _split_claim_segments(text: str) -> list[str]:
     for paragraph in _PARAGRAPH_BREAK_RE.split(normalized):
         paragraph = " ".join(paragraph.split())
         start = 0
+        bracketed = iter(re.finditer(r"\([^()]*\)|（[^（）]*）|\[[^\[\]]*\]", paragraph))
+        protected = next(bracketed, None)
         for boundary in _SENTENCE_BOUNDARY_RE.finditer(paragraph):
+            while protected and protected.end() <= boundary.start():
+                protected = next(bracketed, None)
+            if protected and protected.start() < boundary.start() < protected.end():
+                continue
             before = paragraph[start : boundary.start()]
             after = paragraph[boundary.end() : boundary.end() + 1]
             last_word = before.rsplit(" ", 1)[-1].rstrip(".").lower()
             section_label = bool(re.match(r"[a-z]\)\s+[A-Z]", paragraph[boundary.end():]))
-            if (
+            western_punctuation = paragraph[boundary.start() - 1] in ".!?"
+            if western_punctuation and (
                 last_word in _ABBREVIATIONS
+                or re.search(r"(?<![A-Za-zÀ-ÖØ-öø-ÿ])[A-ZÀ-ÖØ-Þ]\.$", before)
                 or (len(last_word) == 1 and last_word.isalpha())
                 or (after.islower() and not section_label)
                 or after == "["

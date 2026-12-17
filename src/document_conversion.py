@@ -246,6 +246,42 @@ def _order_pdf_page(blocks: list[DocumentBlock], page_width: float) -> list[Docu
         by_reading_line(right) + by_reading_line(trailing)
 
 
+def _pdf_table_boxes(page) -> list[tuple[float, ...]]:
+    """Extend a detected table along the same repeated horizontal cell borders."""
+    boxes = [tuple(table.bbox) for table in page.find_tables().tables]
+    if not boxes:
+        return boxes
+    segments: dict[int, list[tuple[float, float]]] = {}
+    for drawing in page.get_drawings():
+        rect = drawing["rect"]
+        if rect.height <= 2 and rect.width >= 12:
+            segments.setdefault(round(rect.y0), []).append((rect.x0, rect.x1))
+    for index, box in enumerate(boxes):
+        left, top, right, bottom = box
+        borders = []
+        for y, parts in segments.items():
+            if y < top - 4:
+                continue
+            inside = sorted((a, b) for a, b in parts if left - 4 <= a < b <= right + 4)
+            if len(inside) < 2 or abs(inside[0][0] - left) > 4 or abs(inside[-1][1] - right) > 4:
+                continue
+            if any(next_left - prev_right > 5
+                   for (_, prev_right), (next_left, _) in zip(inside, inside[1:])):
+                continue
+            borders.append(y)
+        if not any(abs(y - bottom) < 4 for y in borders):
+            continue
+        last = bottom
+        for y in sorted(y for y in borders if y > bottom + 4):
+            if y - last > 180:
+                break
+            last = y
+        # A single line below the table can be a paragraph divider.
+        if sum(bottom + 4 < y <= last for y in borders) >= 2:
+            boxes[index] = (left, top, right, last + 1)
+    return boxes
+
+
 def convert_document(data: bytes, filename: str) -> ConvertedDocument:
     """Common entry point for both the input paper and cited source documents.
 
@@ -283,7 +319,7 @@ def convert_document(data: bytes, filename: str) -> ConvertedDocument:
                     raise ConversionError("ENCRYPTED_PDF", "PDF 需要密碼，請上傳可讀取版本。")
                 for page_number, page in enumerate(document, 1):
                     text_blocks = page.get_text("blocks", sort=True)
-                    table_boxes = [tuple(table.bbox) for table in page.find_tables().tables]
+                    table_boxes = _pdf_table_boxes(page)
                     detailed = {block["number"]: block for block in page.get_text("dict")["blocks"]}
                     before = len(blocks)
                     superscripts: dict[int, list[tuple[str, tuple[float, ...]]]] = {}
