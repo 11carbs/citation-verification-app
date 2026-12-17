@@ -382,6 +382,7 @@ class _Lookup:
         self.openalex_key = openalex_key
         self.ref_raw = ref_raw
         self.notes: list[str] = []
+        self.abstract_identity_checked = False
         self.found_without_abstract = False
         self.had_error = False
         self.scholar_unavailable = False
@@ -765,6 +766,16 @@ class _Lookup:
                     self.notes.append(f"OpenAlex 採用近似篇名（{similarity:.3f}），已核對第一作者及可用的出版年和版本")
                 else:
                     self.notes.append(f"OpenAlex 用{how}找到相符紀錄")
+                # Only a unique, independently corroborated record can rescue
+                # an unindexed citation. Never infer equivalence to a named edition.
+                if (not (self.meta.doi or self.meta.url or self.meta.arxiv_id or work.get("doi"))
+                        and self.meta.publication_year and self.meta.first_author
+                        and work.get("id") and not using_variant
+                        and self.meta.title and self.meta.title.casefold() == work.get("display_name", "").casefold()
+                        and not _openalex_arxiv_ids(work)
+                        and self._verify_openalex_title_variant(work, work["display_name"])):
+                    self.abstract_identity_checked = True
+                    self.notes.append("OpenAlex 唯一同名紀錄已核對第一作者及出版年")
                 self._note_indexed_abstract(abstract, "OpenAlex")
                 return self._result(SourceStatus.GOT_ABSTRACT, abstract, "openalex", work.get("id") or url)
             if code in (200, 404) and not candidates:
@@ -913,6 +924,7 @@ class ReferenceLookupAdapter:
             source_note="；".join(notes),
             abstract_source=found["abstract_source"],
             abstract_url=found["abstract_url"],
+            abstract_identity_checked=run.abstract_identity_checked,
             attempts=tuple(trace[trace_start:]) if isinstance(trace, list) else (),
         )
         if cache_scope is None or status == SourceStatus.GOT_ABSTRACT:

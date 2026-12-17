@@ -778,6 +778,16 @@ class _Run:
         return "；".join(self.notes)
 
 
+class _ReportLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and (href := dict(attrs).get("href")):
+            self.links.add(href)
+
+
 class FullTextFetcher:
     """依識別碼分流取得開放存取全文，轉成 Markdown。
 
@@ -885,6 +895,57 @@ class FullTextFetcher:
                               note=f"不支援的副檔名「{suffix or '（無）'}」")
 
     # ---- 分流 ----
+    def organization_report(self, meta: ReferenceMetadata) -> FullTextResult | None:
+        """Prefer the cited organization's own linked report over an inferred preprint."""
+        if (meta.doi or meta.arxiv_id or not meta.publication_year or not meta.title
+                or not re.fullmatch(r"[A-Za-z0-9-]{3,}", meta.first_author or "")):
+            return None
+        author = meta.first_author.casefold()
+        page = urlsplit(meta.url)
+        domain = (page.hostname or "").removeprefix("www.")
+        if (page.scheme != "https" or page.query or page.fragment or page.netloc != page.hostname
+                or not re.fullmatch(re.escape(author) + r"\.(com|org|net|edu)", domain)
+                or not url_identifies_work(meta.url)):
+            return None
+        start = len(getattr(self.downloader, "attempts", ()))
+        landing = self.downloader.get(meta.url)
+        if not landing.ok or not landing.looks_like_html:
+            return None
+        final = urlsplit(landing.resolved_url)
+        if (final.scheme != "https" or final.hostname != page.hostname
+                or final.path.rstrip("/") != page.path.rstrip("/")):
+            return None
+        slug = re.sub(r"[^a-z0-9]+", "-", meta.title.casefold()).strip("-")
+        if not slug or final.path.rstrip("/").split("/")[-1].casefold() != slug:
+            return None
+        parser = _ReportLinks()
+        parser.feed(landing.text)
+        parser.close()
+        candidates = set()
+        for href in parser.links:
+            if not href.casefold().endswith(".pdf"):
+                continue
+            link = urljoin(meta.url, href)
+            target = urlsplit(link)
+            if (target.scheme == "https" and target.netloc in {domain, "www." + domain, "cdn." + domain}
+                    and target.path.split("/")[-1].casefold() == slug + ".pdf"):
+                candidates.add(link)
+        if len(candidates) != 1:
+            return None
+        url = candidates.pop()
+        pdf = self.downloader.get(url, accept="application/pdf")
+        if not pdf.ok or not pdf.looks_like_pdf or pdf.resolved_url != url:
+            return None
+        result = self._from_pdf(pdf.body, "organization_pdf", url, _Run())
+        lines = [line.strip() for line in result.markdown.splitlines()
+                 if line.strip() and not line.lstrip().startswith("<!--")]
+        if (not result.ok or len(lines) < 3 or lines[0].casefold() != meta.title.casefold()
+                or lines[1].strip("*∗ ").casefold() != author
+                or re.findall(r"\b\d{4}\b", lines[2]) != [str(meta.publication_year)]):
+            return None
+        return replace(result, resolved_url=url, note="書目機構官網直接連結，已核對報告篇名、機構及年份",
+                       attempts=tuple(getattr(self.downloader, "attempts", ())[start:]))
+
     def _route(self, meta: ReferenceMetadata, run: _Run) -> FullTextResult:
         if meta.arxiv_id:
             result = self._from_arxiv(meta.arxiv_id, run)

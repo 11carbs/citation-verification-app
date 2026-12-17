@@ -55,6 +55,7 @@ class ReferenceLookupResult:
     abstract_source: str = ""
     abstract_url: str = ""
     attempts: tuple[dict, ...] = ()
+    abstract_identity_checked: bool = False
 
 
 @dataclass(frozen=True, slots=True)

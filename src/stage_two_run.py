@@ -469,6 +469,15 @@ class StageTwoRunner:
                 model_result: dict | None = None, status: str = "", error: str = "", label: str | None = None) -> None:
         case = item.case
         evidence_id = None
+        # Preserve the original Crossref attempt in the preparation checkpoint.
+        # Only the result using this independently checked source is upgraded.
+        if (self.checkpoint.complete_source and variant == "jev-v1" and reference
+                and reference.identity_status == "low_score" and evidence
+                and evidence.identity_status == "linked_to_checked_reference"
+                and evidence.source in {"openalex", "organization_pdf"}
+                and evidence.text and evidence.source_identity == reference.source_identity):
+            reference = replace(reference, identity_status="verified",
+                                note=f"{reference.note}；已由 {evidence.source} 獨立核對")
         if model_result is not None:
             status, label = model_result["status"], model_result.get("label")
             error = model_result.get("error", "")

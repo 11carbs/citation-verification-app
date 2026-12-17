@@ -20,7 +20,7 @@ from xml.etree.ElementTree import ParseError
 from src.abstract_sources import doi_value
 from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
-from src.fulltext_sources import ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
+from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
 from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, title_similarity
 from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
@@ -241,7 +241,14 @@ class LegacyEvidenceProvider:
                 requested, arxiv_locator(disk.resolved_url)) == "matched"):
             return disk
         try:
-            result = self.resolver.fulltext.fetch(meta)
+            fetcher = self.resolver.fulltext
+            result = None
+            if (self.complete_source and reference.identity_status == "low_score"
+                    and isinstance(fetcher, FullTextFetcher) and meta.url and not requested):
+                with suppress(ValueError, OSError, RuntimeError):
+                    result = fetcher.organization_report(meta)
+            if result is None:
+                result = fetcher.fetch(meta)
         except Exception as error:
             result = FullTextResult(status=FullTextStatus.INTERNAL_ERROR,
                                     note=f"取全文時發生錯誤（{type(error).__name__}）")
@@ -287,6 +294,15 @@ class LegacyEvidenceProvider:
         if has_content and (full_relation == "conflict" or _identifier_conflicts(meta, extract_reference_metadata(full_url))):
             return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full_url, identity_status="source_mismatch",
                                     note="全文來源的識別碼或明列版次與書目衝突", acquisition="live_fulltext", **base)
+        # A publication DOI identifies the work, not an inferred preprint edition.
+        # Check after cache reads too, before either HTML abstracts or PDF content.
+        publication_only = (self.complete_source and meta.doi and not meta.arxiv_id
+                            and not meta.doi.lower().startswith("10.48550/arxiv.")
+                            and not arxiv_locator(meta.url))
+        if publication_only and has_content and (actual_arxiv or arxiv_locator(full.url)):
+            notes.append("書目指定出版 DOI，未能確認 arXiv 與出版版本相同，改查出版摘要")
+            full = FullTextResult(FullTextStatus.NO_OPEN_ACCESS)
+            base["fulltext_status"] = "source_version_unverified"
         # Follow the second person's explicit downgrade, without reclassifying a
         # catalogue/paywall as evidence or discarding a real landing-page abstract.
         if (full.status is FullTextStatus.ABSTRACT_PAGE_ONLY
@@ -304,6 +320,8 @@ class LegacyEvidenceProvider:
         if self.complete_source:
             if full.ok and not prefer_abstract:
                 counted_as = linked
+                if full.source == "organization_pdf" and reference.identity_status == "low_score":
+                    counted_as = "linked_to_checked_reference"
                 if requested_version and (not full.resolved_url or full_relation != "matched"):
                     counted_as = "source_version_unverified"
                     notes.append("全文未提供足以核對 arXiv 版次的最終來源資訊")
@@ -396,7 +414,18 @@ class LegacyEvidenceProvider:
                 if (abstract.source_status == SourceStatus.GOT_ABSTRACT
                         and (self.complete_source or len(abstract.abstract) <= MAX_EVIDENCE_CHARS)
                         and abstract.abstract.strip()):
+                    if publication_only and (arxiv_locator(abstract.abstract_url)
+                                             or abstract.abstract_source.casefold().startswith("arxiv")):
+                        return EvidenceSnapshot(
+                            EvidenceBasis.UNAVAILABLE, url=abstract.abstract_url,
+                            identity_status="source_version_unverified", abstract_status="source_version_unverified",
+                            note="；".join([*notes, "摘要僅來自未核對出版版次的預印本"]),
+                            abstract_requests=abstract.attempts, acquisition="live_abstract", **base)
                     counted_as = linked
+                    if (self.complete_source and reference.identity_status == "low_score"
+                            and abstract.abstract_source == "openalex"
+                            and getattr(abstract, "abstract_identity_checked", False)):
+                        counted_as = "linked_to_checked_reference"
                     if requested_version:
                         counted_as = "source_version_unverified"
                         notes.append("摘要介面未提供可獨立核對的 arXiv 版次")
