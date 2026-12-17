@@ -44,7 +44,7 @@ import tempfile
 import threading
 import time
 from typing import Protocol
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 from xml.etree import ElementTree
 
 import requests
@@ -78,7 +78,7 @@ DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
 # 5 而不是 3 或 4：兩條分支各自推過版本號（整合分支 4、取全文分支 5），
 # 合併時一律取最大值。換轉檔器、改判斷規則都等於換快取語意，版本號沒往上推的話，
 # 舊檔會讓新規則無聲失效——同一筆 ref 會因為有沒有快取而得到不同的內容。
-CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 6
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
 MIN_FULL_TEXT_CHARS = 1000
@@ -760,6 +760,7 @@ class _Run:
 
     notes: list[str] = field(default_factory=list)
     had_error: bool = False
+    publisher_pdfs: dict[str, str] = field(default_factory=dict)
     # 拿到了檔案但轉不出文字（缺工具或轉檔失敗）。這不是「沒有開放存取全文」，
     # 收尾時要優先用它當結論，否則本機沒裝 docling 會被誤報成文獻沒有全文。
     fallback: FullTextResult | None = None
@@ -908,12 +909,12 @@ class FullTextFetcher:
                 result = self._from_html_url(landing, run)
                 if result.ok:
                     return result
-        for location in locations:
-            pdf_url = _clean_url(location.get("pdf_url"))
-            if pdf_url:
-                result = self._from_pdf_url(pdf_url, run)
-                if result.ok:
-                    return result
+        pdf_urls = dict.fromkeys(filter(None, (_clean_url(location.get("pdf_url")) for location in locations)))
+        pdf_urls.update(dict.fromkeys(run.publisher_pdfs.values()))
+        for pdf_url in pdf_urls:
+            result = self._from_pdf_url(pdf_url, run)
+            if result.ok:
+                return result
 
         # 最後一條路：用篇名查 arXiv 的預印本。
         # 實測動機（2026-11-26，112 筆被引文獻）：7 筆被 OpenAlex 判為「沒有開放存取位置」，
@@ -1124,6 +1125,8 @@ class FullTextFetcher:
 
         result = self._from_html_url(url, run, source="bib_url_html",
                                      pdf_source="bib_url_pdf", label="書目寫的網址")
+        if not result.ok and (pdf_url := run.publisher_pdfs.get(url)) and pdf_url not in tried:
+            result = self._from_pdf_url(pdf_url, run, source="bib_url_pdf")
         if not result.ok:
             return result
         if not meta.title:
@@ -1145,15 +1148,27 @@ class FullTextFetcher:
         # same abstract is repeated in BibTeX/MODS/correction forms. Use the
         # existing explicit publisher abstract parser, never that repeated UI.
         record = AbstractHTML(download.text)
-        abstract = record.publisher_abstract
+        metadata = {name.casefold(): value for name, value in record.metadata.items()}
+        abstract = record.publisher_abstract or metadata.get("citation_abstract", "") or metadata.get("abstract", "")
+        # A publisher's abstract can also appear on genuine full-text HTML.
+        # Require an actual prose paragraph under a body section in that case.
+        has_body = bool(re.search(
+            r"(?im)^#{1,6}\s+(?:\d+(?:\.\d+)*[.)]?\s+)?"
+            r"(?:introduction|background|(?:materials and )?methods?|results?|discussion|"
+            r"conclusions?|evaluation|implementation)\s*[:.]?\s*\n"
+            r"(?:\s*\n)*[^#\n-][^\n]{50,}[.!?]", markdown))
         repository_record = any(re.fullmatch(r"/items/[0-9a-f-]{36}/?", urlsplit(locator).path, re.I)
                                 for locator in (url, download.resolved_url) if locator)
         if repository_record and not abstract:
             metadata = {key.casefold(): value for key, value in record.metadata.items()}
             abstract = metadata.get("dc.description.abstract", "") or metadata.get("dcterms.abstract", "")
-        if abstract and not abstract_problem(abstract):
+        if abstract and not abstract_problem(abstract) and (repository_record or not has_body):
+            link = metadata.get("citation_pdf_url")
+            pdf_url = _clean_url(urljoin(download.resolved_url or url, link)) if link else ""
+            if pdf_url and pdf_url not in (url, download.resolved_url):
+                run.publisher_pdfs[url] = pdf_url
             result = FullTextResult(
-                FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract, source, url, converter,
+                FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract.strip(), source, url, converter,
                 "官方書目頁明確摘要欄位；書目匯出、選單及重複摘要不算全文",
                 resolved_url=download.resolved_url,
             )

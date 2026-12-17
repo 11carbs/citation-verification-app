@@ -79,6 +79,7 @@ class JevJudgmentResult:
     evidence_excerpt_request_id: str = ""
     support_source_title: str = ""
     fulltext_retrieval: dict | None = None
+    source_text_sent: str = ""
 
     def __post_init__(self) -> None:
         if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:

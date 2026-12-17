@@ -6,14 +6,13 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from src.adapters import (
-    EvidencePreparationError,
     JevAdapter,
     JevJudgmentResult,
     JudgmentStatus,
     ReferenceLookupAdapter,
     ReferenceLookupResult,
 )
-from src.evidence_selection import select_evidence
+from src.complete_source import complete_text
 from src.reference_metadata import extract_reference_metadata
 from src.source_evidence import EvidenceResolver, SourceEvidence
 from src.schemas import (
@@ -34,8 +33,6 @@ def run_method_a_pipeline(
     *,
     prepare_reference: Callable[[CitationPair], ReferenceLookupResult] | None = None,
     evidence_resolver: EvidenceResolver | None = None,
-    fulltext_retriever=None,
-    retrieval_scope: str = "",
 ) -> list[AnalysisRow]:
     """Read local metadata first and defer every abstract lookup until Q1 passes.
 
@@ -57,7 +54,7 @@ def run_method_a_pipeline(
         else:
             if evidence_resolver is not None:
                 reference, judgment = _judge_with_evidence(
-                    pair, evidence_resolver, jev_adapter, fulltext_retriever, retrieval_scope,
+                    pair, evidence_resolver, jev_adapter,
                 )
             else:
                 reference, judgment = _judge_pair(
@@ -95,8 +92,6 @@ def _judge_with_evidence(
     pair: CitationPair,
     resolver: EvidenceResolver,
     jev_adapter: JevAdapter,
-    fulltext_retriever=None,
-    retrieval_scope: str = "",
 ) -> tuple[ReferenceLookupResult, JevJudgmentResult]:
     """先取證、再判定。取證失敗不可以變成判斷結果。"""
 
@@ -119,48 +114,24 @@ def _judge_with_evidence(
             status=JudgmentStatus.REFERENCE_ERROR,
             error_message=f"取得的來源 ref 編號（{reference.ref_number}）與這一筆不符。",
         )
-    if evidence.unverifiable:
-        # 全文與摘要都沒有。交給 adapter 決定：預設用篇名評分並標「判斷依據＝篇名」
-        # （陳祖旭的做法），傳 title_only_scoring=False 時改標「無法查核」、不給分數。
-        # 取不到的原因一定要跟著走，不可以在這裡丟掉。
-        judgment = jev_adapter.judge(pair, reference)
-        if evidence.note and not judgment.error_message:
-            judgment = replace(judgment, error_message=evidence.note)
-        return reference, judgment
     reference = _with_evidence_provenance(reference, evidence)
     try:
-        if evidence.basis is EvidenceBasis.FULL_TEXT and fulltext_retriever is not None:
-            result = None
+        text = complete_text(evidence.text) if evidence.basis is EvidenceBasis.FULL_TEXT else evidence.text
+        kwargs = {"evidence_text": text, "evidence_basis": evidence.basis}
+        if evidence.basis is EvidenceBasis.FULL_TEXT and getattr(jev_adapter, "complete_source", False):
+            def fetch_fallback_abstract():
+                nonlocal reference
+                found = resolver.resolve_abstract(pair)
+                if found.source_status is SourceStatus.GOT_ABSTRACT:
+                    reference = replace(reference, abstract=found.abstract,
+                                        abstract_source=found.abstract_source, abstract_url=found.abstract_url,
+                                        source_status=found.source_status, attempts=found.attempts)
+                return found
 
-            def prepare_evidence():
-                nonlocal result
-                result = fulltext_retriever.retrieve(
-                    pair.claim_text, evidence.text,
-                    title=reference.title,
-                    scope=retrieval_scope if evidence.source == "manual_upload" else "",
-                )
-                if result.status == "hybrid_retrieval_error":
-                    raise EvidencePreparationError(result.note)
-                return result.text
-
-            judgment = jev_adapter.judge(
-                pair, reference, prepare_evidence=prepare_evidence, evidence_basis=evidence.basis,
-            )
-            if result is not None:
-                judgment = replace(judgment, fulltext_retrieval={
-                    **result.details, "status": result.status, "locations": result.locations,
-                    "timing": result.timing, "cache_hits": result.cache_hits, "api_calls": result.api_calls,
-                    "evidence": result.text, "note": result.note,
-                })
-            return reference, judgment
-        selected = select_evidence(
-            pair.claim_text, evidence.text, source_label=evidence.basis.value,
-        )
-        judgment = jev_adapter.judge(
-            pair, reference,
-            evidence_text=selected.text_for_judgement(),
-            evidence_basis=evidence.basis,
-        )
+            kwargs["fallback_abstract"] = fetch_fallback_abstract
+        judgment = jev_adapter.judge(pair, reference, **kwargs)
+        if evidence.note and not judgment.error_message:
+            judgment = replace(judgment, error_message=evidence.note)
     except Exception as error:  # noqa: BLE001
         # 一筆壞掉不可以炸掉整批。實測過：使用者上傳一個編碼壞掉的檔案，
         # 切句那一步丟 IndexError，整個 run 沒有任何結果，連其他 ref 本來

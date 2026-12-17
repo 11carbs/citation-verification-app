@@ -23,6 +23,7 @@ from src.sticky_default import follow_suggestion
 from src.stage_two_models import VARIANTS
 from src.stage_two_web import checked_replay, direct_cache_path, run_web_review
 from src.stage_two_run import results_csv_bytes
+from src.complete_source import COMPLETE_SOURCE
 
 
 def format_locations(locations):
@@ -216,7 +217,7 @@ def review_controls(bundle, paper_outcome):
     manual = None
     with st.expander("手動上傳被引全文"):
         if not simulate:
-            st.caption("被引全文的清理後正文會分批送往 OpenRouter，請確認文件可供外部服務處理。")
+            st.caption("查核時會將完整全文或摘要送往 OpenRouter，請確認文件可供外部服務處理。")
         refs = {pair.reference.ref_id: pair.reference.raw_text for pair in bundle.ready_pairs}
         if refs:
             ref_id = st.selectbox("被引文獻對應書目", list(refs), format_func=refs.get)
@@ -274,22 +275,34 @@ def review_controls(bundle, paper_outcome):
                    + ("部分費用未回報。" if api["incomplete_cost"] else ""))
     originals = {p["pair_id"]: p["claim_text"] for p in payload["ready_pairs"]}
     rows = []
+    status_labels = {"completed": "完成", "unverifiable": "無法查核", "source_input_limit": "來源超過模型上限",
+                     "title_only": "僅有篇名", "missing_title": "缺少篇名", "input_limit": "引用句或篇名超過上限",
+                     "identity_conflict": "書目身分衝突", "review_required": "配對待核對", "q1_stopped": "Q1 停止",
+                     "retrieval_error": "來源取得失敗", "api_error": "模型呼叫失敗", "request_unknown": "請求未確認",
+                     "snapshot_unverified": "來源未核實"}
+    identity_labels = {"checked": "已核對", "pending": "待核對", "check_failed": "核對未成功",
+                       "conflict": "書目身分衝突", "unknown": "未知"}
+    decision_labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持",
+                       "fully_supported": "完整支持", "partially_supported": "部分支持",
+                       "insufficient_evidence": "來源內容不足"}
     for row in outcome["results"]:
         case = row["case"]
         ref, evidence, result = (row.get(field) or {} for field in ("reference", "evidence", "model_result"))
         rows.append({
             "配對": case["pair_id"], "原始引用句": originals.get(case["pair_id"], case["claim_text"]), "判斷用引用句": case["claim_text"], "對應參考文獻": case["ref_raw"],
-            "篇名": ref.get("title"), "身分狀態": ref.get("identity_state"), "方法": row["variant"],
-            "分類": result.get("native_label") or row.get("label"), "共同比較分類": row.get("label"),
-            "分數": result.get("score"), "證據種類": row.get("decision_basis"),
+            "篇名": ref.get("title"), "身分狀態": identity_labels.get(ref.get("identity_state"), ""), "方法": row["variant"],
+            "分類": decision_labels.get(result.get("native_label") or row.get("label"), ""),
+            "共同比較分類": decision_labels.get(row.get("label"), ""),
+            "分數": result.get("score"), "查核依據": row.get("decision_basis"),
             "文獻來源": evidence.get("url") or ref.get("url"),
-            "實際證據": (result.get("input") or {}).get("evidence"), "查核狀態": row["status"],
+            "查核狀態": status_labels.get(row["status"], "請參考說明"),
             "說明": "；".join(filter(None, (row.get("error"), evidence.get("note"), ref.get("note")))),
         })
     frame = pd.DataFrame(rows)
     st.dataframe(frame, hide_index=True, width="stretch")
     if not csv_data:
-        csv_data = results_csv_bytes(outcome["results"])
+        complete_source = (outcome.get("manifest") or {}).get("settings", {}).get("source_input") == COMPLETE_SOURCE
+        csv_data = results_csv_bytes(outcome["results"], complete_source=complete_source)
     st.download_button("下載查核結果 CSV", csv_data, "stage-two-results.csv", "text/csv", on_click="ignore")
     st.download_button("下載查核結果 JSON", json.dumps(outcome, ensure_ascii=False, indent=2),
                        "stage-two-results.json", "application/json", on_click="ignore")

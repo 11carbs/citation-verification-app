@@ -10,7 +10,7 @@ import time
 
 from src.abstract_sources import doi_value
 from src.fulltext_sources import FullTextCache, ManualUpload
-from src.hybrid_retrieval import HybridRetriever
+from src.complete_source import COMPLETE_SOURCE
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.parallel_review import run_cases_concurrently
@@ -27,8 +27,8 @@ from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_r
 class UploadEvidenceProvider(LegacyEvidenceProvider):
     """Accept manual files only when front matter binds them to the chosen bibliography."""
 
-    def __init__(self, resolver, upload, *, retriever=None, private_scope=""):
-        super().__init__(resolver, retriever=retriever, private_scope=private_scope)
+    def __init__(self, resolver, upload, *, retriever=None, private_scope="", complete_source=False):
+        super().__init__(resolver, retriever=retriever, private_scope=private_scope, complete_source=complete_source)
         self.upload = upload
 
     def _fetch_fulltext(self, meta, case, reference):
@@ -105,7 +105,8 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
     manifest = make_manifest(selected, tuple(variants), seed=0, documents=None, per_document=limit,
                              jev_model=DEFAULT_MODEL, llm_model=DEFAULT_METHOD_B_MODEL, simulated=simulated,
                              settings={"execution_mode": "shared", "entrypoint": "local_whole_paper",
-                                       "manual_upload": manual, "cache_profile": "local_checkpoint"})
+                                       "manual_upload": manual, "cache_profile": "local_checkpoint",
+                                       "source_input": COMPLETE_SOURCE})
     output = Path(output_root) / fingerprint(manifest)[:24]
     output.mkdir(parents=True, exist_ok=True)
     if simulated:
@@ -125,8 +126,6 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
         # Crossref、arXiv、Semantic Scholar 走共用的 ScholarRequestSchedule，本來
         # 就有共用冷卻；這個 dict 管的是其餘站台（OpenAlex、Europe PMC 等）。
         cooldowns: dict[str, float] = {}
-        retriever = HybridRetriever(transport)
-        private_scope = str(Path(direct_cache).parent.resolve()) if direct_cache else str(output.resolve())
 
         def provider_factory():
             # 每條執行緒一個 provider：連線、節流與請求紀錄都不共用，審計欄位
@@ -136,7 +135,7 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
                 cache=cache,
                 http=RequestsClient(scholar_schedule=SCHOLAR_REQUEST_SCHEDULE, cooldowns=cooldowns,
                                     request_source="stage-two-local-ui"),
-            ), upload, retriever=retriever, private_scope=private_scope)
+            ), upload, complete_source=True)
     if tuple(variants) == ("llm-direct",):
         provider_factory = lambda: None
     models = StageTwoModels(transport)

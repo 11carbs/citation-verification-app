@@ -17,7 +17,7 @@ import threading
 import time
 
 from src.direct_requests import DirectRequests
-from src.hybrid_retrieval import retrieval_manifest
+from src.complete_source import COMPLETE_SOURCE, reference_number
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.stage_two_evidence import LegacyEvidenceProvider, _identifier_conflicts
 from src.schemas import EvidenceBasis
@@ -61,6 +61,7 @@ class Checkpoint:
             changed = sorted(key for key in previous.keys() | manifest.keys()
                              if previous.get(key) != manifest.get(key))
             raise ValueError("批次版本不同，請指定新的輸出目錄。差異欄位：" + "、".join(changed))
+        self.complete_source = manifest.get("settings", {}).get("source_input") == COMPLETE_SOURCE
 
     def close(self) -> None:
         with self._lock:
@@ -160,14 +161,19 @@ def make_manifest(inputs: list[InputCase], variants: tuple[str, ...], *,
                   jev_model: str, llm_model: str, simulated: bool, settings: dict | None = None) -> dict:
     if not inputs or not variants or len(set(variants)) != len(variants) or any(v not in VARIANTS for v in variants):
         raise ValueError("請提供有效輸入與不重複的實驗版本。")
+    complete_source = (settings or {}).get("source_input") == COMPLETE_SOURCE
+    evidence_rules = {"snapshot_version": SNAPSHOT_VERSION,
+                      "pipeline": COMPLETE_SOURCE if complete_source else "title-fulltext-passages-abstract",
+                      "limits_chars": {"claim": MAX_CLAIM_CHARS, "title": MAX_TITLE_CHARS}}
+    if not complete_source:
+        from src.hybrid_retrieval import retrieval_manifest
+        evidence_rules["fulltext_retrieval"] = retrieval_manifest()
+        evidence_rules["limits_chars"]["model_evidence"] = MAX_EVIDENCE_CHARS
     return {
         "schema_version": "stage-two-run.v2",
         "runtime": _runtime(),
         "settings": settings or {},
-        "evidence_rules": {"snapshot_version": SNAPSHOT_VERSION, "pipeline": "title-fulltext-passages-abstract",
-                           "fulltext_retrieval": retrieval_manifest(),
-                           "limits_chars": {"model_evidence": MAX_EVIDENCE_CHARS, "claim": MAX_CLAIM_CHARS,
-                                            "title": MAX_TITLE_CHARS}},
+        "evidence_rules": evidence_rules,
         "inputs_fingerprint": fingerprint([asdict(item) for item in inputs]),
         "prompts_fingerprint": fingerprint(prompt_manifest()),
         "prompt_versions": {name: fingerprint(prompt) for name, prompt in prompt_manifest().items()},
@@ -194,7 +200,7 @@ class StageTwoRunner:
             raise
         except Exception as error:
             result = {"status": "api_error", "error": f"判斷介面回應異常（{type(error).__name__}）"}
-        if not isinstance(result, dict) or result.get("status") not in {"completed", "api_error"}:
+        if not isinstance(result, dict) or result.get("status") not in {"completed", "api_error", "input_limit"}:
             result = {"status": "api_error", "error": "判斷介面回應結構不符"}
         return {**result, "stage_seconds": time.monotonic() - start}
 
@@ -348,7 +354,8 @@ class StageTwoRunner:
         try:
             if item.evidence:
                 evidence = item.evidence
-            elif isinstance(self.provider, LegacyEvidenceProvider) and self.provider.retriever is not None:
+            elif (not self.checkpoint.complete_source and isinstance(self.provider, LegacyEvidenceProvider)
+                  and self.provider.retriever is not None):
                 evidence = self.provider.retrieve(
                     item.case, reference, audit=lambda call: self.checkpoint.record_retrieval_call(item.case.key, call),
                 )
@@ -365,10 +372,11 @@ class StageTwoRunner:
             evidence = replace(evidence, basis=EvidenceBasis.UNAVAILABLE, text="", locations=(),
                                identity_status="source_mismatch",
                                note=evidence.note or "證據身分或版本與已準備書目不符")
-        elif len(evidence.text) > MAX_EVIDENCE_CHARS:
+        elif not self.checkpoint.complete_source and len(evidence.text) > MAX_EVIDENCE_CHARS:
             evidence = replace(evidence, basis=EvidenceBasis.UNAVAILABLE, text="", locations=(),
                                fulltext_status="internal_error", note="證據超出模型輸入字數上限")
-        elif (evidence.basis == EvidenceBasis.UNAVAILABLE and evidence.fulltext_status != "internal_error"
+        elif (not self.checkpoint.complete_source and evidence.basis == EvidenceBasis.UNAVAILABLE
+              and evidence.fulltext_status != "internal_error"
               and evidence.retrieval_status != "hybrid_retrieval_error"):
             evidence = replace(evidence, basis=EvidenceBasis.TITLE, text=reference.title, url=reference.url)
         self.checkpoint.write(item.case.key, "evidence", {
@@ -403,6 +411,9 @@ class StageTwoRunner:
                 self._record(item, variant, reference, q1=q1, evidence=evidence, status=status, error=evidence.note)
             return
 
+        if self.checkpoint.complete_source:
+            self._judge_complete_source(item, reference, variants, q1, evidence)
+            return
         if evidence.basis == EvidenceBasis.TITLE:
             # This legacy fallback has the same input and prompt for all three variants.
             cached = self.checkpoint.read(case.key, "title_fallback")
@@ -418,6 +429,41 @@ class StageTwoRunner:
             result = self._call(self.models.q2, variant, case.claim_text, reference.title, evidence.basis, evidence.text)
             self._record(item, variant, reference, q1=q1, evidence=evidence, model_result=result)
 
+    def _judge_complete_source(self, item, reference, variants, q1, evidence):
+        case = item.case
+        if evidence.basis not in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}:
+            for variant in variants:
+                self._record(item, variant, reference, q1=q1, evidence=evidence, status="unverifiable",
+                             error=evidence.note or "未取得可用的全文或摘要")
+            return
+        for variant in variants:
+            actual = evidence
+            args = (variant, case.claim_text, reference.title)
+            number = reference_number(case.ref_id)
+            rejected = (self.checkpoint.read(case.key, f"fulltext-limit:{variant}") or {}).get("model_result")
+            result = rejected or self._call(self.models.q2, *args, actual.basis, actual.text, number)
+            if result["status"] == "input_limit" and actual.basis == EvidenceBasis.FULL_TEXT:
+                if rejected is None:
+                    self.checkpoint.write(case.key, f"fulltext-limit:{variant}", {"model_result": result})
+                cached = self.checkpoint.read(case.key, "source-length-abstract")
+                if cached is None:
+                    if isinstance(self.provider, LegacyEvidenceProvider):
+                        actual = self.provider.retrieve(case, reference, prefer_abstract=True)
+                    else:
+                        actual = EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, note="未取得可用的完整摘要")
+                    actual = replace(actual, fulltext_status=evidence.fulltext_status,
+                                     fulltext_requests=evidence.fulltext_requests,
+                                     note="；".join(filter(None, ("已取得全文，但全文超過 JEV 輸入上限", actual.note))))
+                    self.checkpoint.write(case.key, "source-length-abstract", asdict(actual))
+                else:
+                    actual = EvidenceSnapshot(**cached)
+                if actual.basis != EvidenceBasis.ABSTRACT:
+                    self._record(item, variant, reference, q1=q1, evidence=actual,
+                                 status="source_input_limit", error=actual.note + "；沒有可用的完整摘要")
+                    continue
+                result = self._call(self.models.q2, *args, actual.basis, actual.text, number)
+            self._record(item, variant, reference, q1=q1, evidence=actual, model_result=result)
+
     def _record(self, item: InputCase, variant: str, reference: PreparedReference | None = None,
                 *, q1: dict | None = None, evidence: EvidenceSnapshot | None = None,
                 model_result: dict | None = None, status: str = "", error: str = "", label: str | None = None) -> None:
@@ -426,7 +472,10 @@ class StageTwoRunner:
         if model_result is not None:
             status, label = model_result["status"], model_result.get("label")
             error = model_result.get("error", "")
-            if (evidence and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
+            if self.checkpoint.complete_source and status == "input_limit":
+                status = "source_input_limit"
+                error = "；".join(filter(None, (evidence.note if evidence else "", "完整摘要超過 JEV 輸入上限")))
+            if (status == "completed" and evidence and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
                     and model_result.get("input", {}).get("evidence") == evidence.text):
                 evidence_id = fingerprint([model_result["input"], snapshot_binding(case, reference, evidence)])
             elif evidence and evidence.basis == EvidenceBasis.TITLE and status == "completed":
@@ -601,9 +650,15 @@ def _csv_row(record: dict) -> dict:
     return {name: canonical(value) if isinstance(value, (list, dict, tuple)) else value for name, value in output.items()}
 
 
-def results_csv_bytes(records):
+def _csv_columns(complete_source):
+    if complete_source:
+        return tuple(name for name in _CSV_COLUMNS if name not in {"evidence_locations", "retrieval_status"})
+    return _CSV_COLUMNS
+
+
+def results_csv_bytes(records, *, complete_source=False):
     stream = StringIO()
-    writer = csv.DictWriter(stream, fieldnames=_CSV_COLUMNS)
+    writer = csv.DictWriter(stream, fieldnames=_csv_columns(complete_source), extrasaction="ignore")
     writer.writeheader()
     writer.writerows(_csv_row(record) for record in records)
     return stream.getvalue().encode("utf-8-sig")
@@ -644,5 +699,7 @@ def export_results(output: Path, inputs: list[InputCase], manifest: dict, checkp
     })
     _write_json(output / "evidence.json", {"schema_version": SNAPSHOT_VERSION, "cases": fixed})
     _write_json(output / "prompts.json", prompt_manifest())
-    write_csv(output / "results.csv", _CSV_COLUMNS, (_csv_row(record) for record in results))
+    columns = _csv_columns(checkpoint.complete_source)
+    write_csv(output / "results.csv", columns,
+              ({name: value for name, value in _csv_row(record).items() if name in columns} for record in results))
     return summary

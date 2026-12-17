@@ -18,6 +18,7 @@ from defusedxml.common import DefusedXmlException
 from xml.etree.ElementTree import ParseError
 
 from src.abstract_sources import doi_value
+from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
 from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, title_similarity
@@ -102,9 +103,10 @@ class LegacyEvidenceProvider:
     """Use existing services while keeping source IDs and Q1 separate from downloads."""
 
     def __init__(self, resolver: EvidenceResolver, cache: StageTwoFullTextCache | None = None, *,
-                 retriever=None, private_scope: str = "") -> None:
+                 retriever=None, private_scope: str = "", complete_source: bool = False) -> None:
         self.retriever = retriever
         self.private_scope = private_scope
+        self.complete_source = complete_source
         self.resolver = resolver
         self.cache = cache
         self._references: dict[tuple, PreparedReference] = {}
@@ -253,7 +255,8 @@ class LegacyEvidenceProvider:
                 self.cache.put(key, result)
         return result
 
-    def retrieve(self, case: CitationCase, reference: PreparedReference, *, audit=None) -> EvidenceSnapshot:
+    def retrieve(self, case: CitationCase, reference: PreparedReference, *, audit=None,
+                 prefer_abstract: bool = False) -> EvidenceSnapshot:
         meta = _metadata(reference)
         requested_version = _requested_arxiv_version(case)
         fetcher = self.resolver.fulltext
@@ -262,7 +265,8 @@ class LegacyEvidenceProvider:
         conversion_start = getattr(fetcher, "conversion_seconds", None)
         before = _telemetry(downloader)
         start = time.monotonic()
-        full = self._fetch_fulltext(meta, case, reference)
+        full = (FullTextResult(FullTextStatus.GOT_FULL_TEXT) if prefer_abstract
+                else self._fetch_fulltext(meta, case, reference))
         timing = {"fulltext_fetch_convert_seconds": time.monotonic() - start}
         if download_start is not None:
             timing["fulltext_download_seconds"] = downloader.download_seconds - download_start
@@ -286,18 +290,29 @@ class LegacyEvidenceProvider:
         # Follow the second person's explicit downgrade, without reclassifying a
         # catalogue/paywall as evidence or discarding a real landing-page abstract.
         if (full.status is FullTextStatus.ABSTRACT_PAGE_ONLY
-                and full.markdown.strip() and len(full.markdown) <= MAX_EVIDENCE_CHARS):
+                and full.markdown.strip() and (self.complete_source or len(full.markdown) <= MAX_EVIDENCE_CHARS)):
             counted_as = linked
             if requested_version and full_relation != "matched":
                 counted_as = "source_version_unverified"
                 notes.append("摘要頁未提供足以核對 arXiv 版次的最終來源資訊")
             return EvidenceSnapshot(
-                EvidenceBasis.ABSTRACT, full.markdown.strip(), full.source, full_url,
-                ({"section": "Abstract landing page"},), abstract_status="got_abstract_from_landing",
+                EvidenceBasis.ABSTRACT, full.markdown, full.source, full_url,
+                (), abstract_status="got_abstract_from_landing",
                 retrieval_status="not_applicable_abstract", note="；".join(notes),
                 converter=full.converter, identity_status=counted_as, acquisition="live_abstract_page", **base,
             )
-        if full.ok and len(full.markdown) > MAX_FULLTEXT_CHARS:
+        if self.complete_source:
+            if full.ok and not prefer_abstract:
+                counted_as = linked
+                if requested_version and (not full.resolved_url or full_relation != "matched"):
+                    counted_as = "source_version_unverified"
+                    notes.append("全文未提供足以核對 arXiv 版次的最終來源資訊")
+                return EvidenceSnapshot(
+                    EvidenceBasis.FULL_TEXT, complete_text(full.markdown), full.source, full_url,
+                    note="；".join(notes), converter=full.converter, identity_status=counted_as,
+                    acquisition="manual_upload" if full.source == "manual_upload" else "live_fulltext", **base,
+                )
+        elif full.ok and len(full.markdown) > MAX_FULLTEXT_CHARS:
             retrieval_status = "fulltext_size_limit"
             notes.append("全文超出檢索字數上限，嘗試摘要")
         elif full.ok:
@@ -379,21 +394,27 @@ class LegacyEvidenceProvider:
                 if abstract.source_note or abstract.error_message:
                     notes.append(abstract.source_note or abstract.error_message)
                 if (abstract.source_status == SourceStatus.GOT_ABSTRACT
-                        and len(abstract.abstract) <= MAX_EVIDENCE_CHARS and abstract.abstract.strip()):
+                        and (self.complete_source or len(abstract.abstract) <= MAX_EVIDENCE_CHARS)
+                        and abstract.abstract.strip()):
                     counted_as = linked
                     if requested_version:
                         counted_as = "source_version_unverified"
                         notes.append("摘要介面未提供可獨立核對的 arXiv 版次")
                     return EvidenceSnapshot(
                         EvidenceBasis.ABSTRACT, abstract.abstract, abstract.abstract_source, abstract.abstract_url,
-                        ({"section": "Abstract"},), abstract_status=abstract_status,
+                        (), abstract_status=abstract_status,
                         retrieval_status=retrieval_status, note="；".join(notes),
                         abstract_requests=abstract.attempts, identity_status=counted_as, acquisition="live_abstract", **base,
                     )
                 if len(abstract.abstract) > MAX_EVIDENCE_CHARS:
                     abstract_status = "abstract_size_limit"
                     notes.append("摘要超出模型輸入字數上限")
-        # Preserve title-only as a separately traceable legacy Q2 mode.
+        if self.complete_source:
+            return EvidenceSnapshot(
+                EvidenceBasis.UNAVAILABLE, url=reference.url, abstract_status=abstract_status,
+                note="；".join(notes) or "未取得可用的全文或摘要",
+                abstract_requests=abstract.attempts if abstract is not None else (), **base)
+        # Historical experiment mode.
         return EvidenceSnapshot(
             EvidenceBasis.TITLE, reference.title, url=reference.url, abstract_status=abstract_status,
             retrieval_status=retrieval_status, note="；".join(notes),

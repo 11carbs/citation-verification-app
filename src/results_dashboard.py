@@ -72,6 +72,7 @@ _STATUS_REASONS = {
     "identity_conflict": "書目身分與來源不符",
     "snapshot_unverified": "證據身分未通過驗證",
     "input_limit": "引用句或篇名超過可驗證字數上限",
+    "source_input_limit": "來源文字超過 JEV 輸入上限",
     "review_required": "引用與書目配對不唯一",
     "api_error": "判斷模型呼叫失敗",
     "request_unknown": "請求結果未確認",
@@ -243,7 +244,7 @@ def _evidence_status(row: dict) -> str:
     if evidence is None:
         return NOT_RETRIEVED
     basis = evidence.get("basis")
-    if basis == EvidenceBasis.FULL_TEXT.value:
+    if basis == EvidenceBasis.FULL_TEXT.value or evidence.get("fulltext_status") == "got_full_text":
         return FULL_TEXT
     if basis == EvidenceBasis.ABSTRACT.value:
         return ABSTRACT

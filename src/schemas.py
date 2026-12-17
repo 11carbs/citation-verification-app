@@ -214,7 +214,7 @@ class AnalysisRow:
         record = {
             "abstract_source": reference.abstract_source if abstract_used else "",
             "abstract_url": reference.abstract_url if abstract_used else "",
-            "evidence": (reference.abstract if abstract_used else reference.title).strip(),
+            "evidence": judgment.source_text_sent or (reference.abstract if abstract_used else reference.title).strip(),
             "model": judgment.support_model,
             "request_id": judgment.support_request_id,
             "raw_score": judgment.raw_support_score,

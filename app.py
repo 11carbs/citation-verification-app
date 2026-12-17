@@ -17,7 +17,6 @@ from src.citation_parser import CitationParseError
 from src.document_conversion import ConversionError, convert_document
 from src.fulltext_sources import FullTextFetcher, ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
-from src.hybrid_retrieval import HybridRetriever
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.sticky_default import follow_suggestion
 from src.result_table import (
@@ -28,7 +27,6 @@ from src.results_dashboard import (
     unverifiable_reasons,
 )
 from src.stage_two_web import direct_cache_path, run_pasted_direct, run_web_review
-from src.stage_two_models import OpenRouterTransport
 from src.whole_paper import extract_whole_paper
 from src.jev_adapter import OpenRouterJevAdapter
 from src.mock_adapters import MockJevAdapter, MockReferenceLookupAdapter
@@ -93,7 +91,6 @@ def initialize_state() -> None:
     st.session_state.setdefault("reference_cooldowns", {})
     st.session_state.setdefault("scholar_abstracts", {})
     st.session_state.setdefault("use_mock_pipeline", True)
-    st.session_state.setdefault("use_evidence_layer", True)
     st.session_state.setdefault("manual_round", 0)
     st.session_state.setdefault("manual_upload_plan", {})
     st.session_state.setdefault("paper_round", 0)
@@ -264,19 +261,8 @@ def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
         rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
         return _attach_direct_rows(rows, direct), "mock"
 
-    jev_adapter = OpenRouterJevAdapter(
-        api_key, include_evidence_excerpt=True, resolve_abstract_title=True,
-    )
-    if st.session_state.use_evidence_layer:
-        # 方法 A 的內容證據由現有取證層準備。
-        rows = run_method_a_pipeline(
-            pairs, None, jev_adapter, evidence_resolver=build_evidence_resolver(),
-            fulltext_retriever=HybridRetriever(OpenRouterTransport(api_key)),
-            retrieval_scope=session_cache.parent.name,
-        )
-    else:
-        # 關掉取證層時走原本的分階段查摘要，手動上傳不會生效
-        rows = run_method_a_pipeline(pairs, build_reference_adapter(), jev_adapter)
+    jev_adapter = OpenRouterJevAdapter(api_key, title_only_scoring=False, complete_source=True)
+    rows = run_method_a_pipeline(pairs, None, jev_adapter, evidence_resolver=build_evidence_resolver())
     return _attach_direct_rows(rows, direct), "jev"
 
 
@@ -447,7 +433,7 @@ def category_cards(cards) -> None:
 
 
 def result_table(rows) -> None:
-    """逐筆表四欄：判斷結果、引用句、被引文獻、來源證據。"""
+    """逐筆表四欄：判斷結果、引用句、被引文獻、查核依據。"""
 
     if not rows:
         st.caption("這一類沒有資料。")
@@ -471,7 +457,7 @@ def result_table(rows) -> None:
         if row["連結"]:
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
-        evidence = ("篇名直接判斷" if "模型分類" in row else escape(row["來源證據"])) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
+        evidence = ("篇名直接判斷" if "模型分類" in row else escape(row.get("依據", ""))) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
         claim_cell = (f'<div style="color:#101828;font-weight:700">'
                       f'送進比對：{highlight_marker(row["引用句"], row["引用標記"])}</div>')
         if row.get("原句"):
@@ -488,7 +474,7 @@ def result_table(rows) -> None:
         )
     header = "".join(
         f'<th style="padding:8px 12px;text-align:left;color:#475467">{name}</th>'
-        for name in ("判斷結果", "引用句", "被引文獻", "來源證據")
+        for name in ("判斷結果", "引用句", "被引文獻", "查核依據")
     )
     st.markdown(
         f'<table style="width:100%;border-collapse:collapse;font-size:0.9rem">'
@@ -519,7 +505,7 @@ with st.container(border=True):
         help="此模式不會呼叫外部 API；結果只用來測試串接與畫面。",
     )
     if not use_mock_pipeline:
-        st.caption("方法 A 會將引用句及清理後的被引文獻正文分批送往 OpenRouter 取證。"
+        st.caption("方法 A 會將引用句和被引文獻的完整全文或摘要送往 OpenRouter 判斷。"
                    "請僅上傳可交由外部服務處理的被引全文。方法 B 只送引用句與被引文獻篇名。")
     paper = st.file_uploader(
         "① 上傳論文全文",
@@ -549,13 +535,6 @@ with st.container(border=True):
                  "請按「清除」後重新上傳；若重試仍然如此，請看 Manage app 的 log。")
 
     with st.expander("② 手動上傳被引文獻（備援，可不填）"):
-        st.toggle(
-            "自動取得被引文獻全文（取不到退摘要）",
-            key="use_evidence_layer",
-            help="關掉會退回只查摘要的舊流程，手動上傳也不會生效。",
-        )
-        if not st.session_state.use_evidence_layer:
-            st.warning("自動取全文已關閉，這一區上傳的檔案不會被使用。")
         st.caption(
             "系統取不到全文的文獻（付費牆、掃描檔、查不到），可以自己上傳。"
             f"支援 {'、'.join(MANUAL_UPLOAD_TYPES)}。"
@@ -587,7 +566,7 @@ with st.container(border=True):
             st.error(problem)
         st.info("⚠️ 這一區目前只對下方「舊版輸入」的貼上流程生效，**不會**套用到上傳的論文。"
                 "上傳論文要補全文，請改用側邊欄的整篇論文頁。")
-        if plan.uploads and st.session_state.use_evidence_layer:
+        if plan.uploads:
             # 把檔案會被當成「哪一篇文獻」寫出來。只印編號的話，換了一篇論文卻沒按
             # 「清除」時，畫面看起來一切正常，實際上拿的是上一篇的全文。
             st.success("比對時會使用：")
@@ -861,14 +840,14 @@ if st.session_state.show_results:
             "border-radius:12px;font-weight:600'>無法查核</span>",
             unsafe_allow_html=True,
         )
-        frame = build_output_dataframe(rows)
+        frame = build_output_dataframe(rows).drop(columns=["方法 A 摘要節錄"], errors="ignore")
         has_subclaims = frame["查核子主張"].ne("").any()
         table_columns = frame.columns.tolist()
         if has_subclaims:
             table_columns.remove("查核子主張")
             table_columns.insert(2, "查核子主張")
         comparison_columns = [
-            "方法 A 證據解讀", "方法 A 摘要節錄",
+            "方法 A 證據解讀",
             "方法 B 支持分數", "方法 B 證據層級", "方法 B 判斷依據", "方法 B 判斷狀態",
         ]
         for column in comparison_columns:
@@ -894,9 +873,6 @@ if st.session_state.show_results:
                 "方法 B 支持分數": st.column_config.NumberColumn(format="plain"),
                 "方法 A 查核紀錄": None,
                 "方法 A 證據解讀": st.column_config.TextColumn(width="medium"),
-                "方法 A 摘要節錄": st.column_config.TextColumn(
-                    width="large", help="Jev 從原摘要選出的相關節錄，可用來核對原句的一部分。整句分級仍由 Q2 決定。",
-                ),
                 "方法 B 判斷狀態": st.column_config.TextColumn(width="medium"),
                 "方法 B 查核紀錄": None,
             },
@@ -904,8 +880,7 @@ if st.session_state.show_results:
         st.caption(
             "支持 ≥ 0.70 · 不確定 ≥ 0.40 且 < 0.70 · 不支持 < 0.40。"
             "方法 A 篇名不相關時直接列為不支持。"
-            "全文與摘要都拿不到時改用篇名評分，「判斷依據」會填「篇名」——"
-            "這種列只看過篇名、沒看過被引文獻內容，統計時要分開看。"
+            "方法 A 使用完整全文或完整摘要。兩者都無法使用時，顯示無法查核。"
             "拿不到的原因看「來源狀態」，細節在「錯誤狀態」或「摘要查詢紀錄」。"
             "低分可能來自證據不足，判斷範圍見「方法 A 證據解讀」。"
         )

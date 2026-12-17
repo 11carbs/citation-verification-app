@@ -128,7 +128,7 @@ def test_comparing_shows_four_summary_cards_and_the_per_row_table(tmp_path, monk
     for name in ("總計", "確定支持", "輕微錯誤", "嚴重錯誤", "無法查核"):
         assert name in page
     # 逐筆表是自己畫的 HTML 表，四個欄位名稱都要在
-    for column in ("判斷結果", "引用句", "被引文獻", "來源證據"):
+    for column in ("判斷結果", "引用句", "被引文獻", "查核依據"):
         assert column in page
     assert any("下載結果" in button.label for button in app.download_button)
 

@@ -17,6 +17,7 @@ from src.adapters import (
     ReferenceLookupResult,
     TitleRelevance,
 )
+from src.complete_source import SOURCE_LIMIT, input_too_long, reference_number
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus, SupportBand, support_band
 
 
@@ -70,9 +71,10 @@ _EXCERPT_INSTRUCTIONS = (
 class DecisionError(Exception):
     """An OpenRouter failure safe to display in the result table."""
 
-    def __init__(self, message: str, *, stop_batch: bool = False) -> None:
+    def __init__(self, message: str, *, stop_batch: bool = False, input_limit: bool = False) -> None:
         super().__init__(message)
         self.stop_batch = stop_batch
+        self.input_limit = input_limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +94,7 @@ class OpenRouterJevAdapter:
         include_evidence_excerpt: bool = False,
         resolve_abstract_title: bool = True,
         title_only_scoring: bool = True,
+        complete_source: bool = False,
     ) -> None:
         self._api_key = api_key.strip()
         self._model = model
@@ -108,7 +111,8 @@ class OpenRouterJevAdapter:
         # 「方法 A 判斷依據＝篇名」把這些列篩掉再算混淆矩陣，否則「不支持」裡
         # 會混進系統自己抓不到的文獻。
         # 傳 title_only_scoring=False 就回到原本的做法（標無法查核、不給分數）。
-        self._title_only_scoring = title_only_scoring
+        self.complete_source = complete_source
+        self._title_only_scoring = title_only_scoring and not complete_source
         if not self._api_key:
             raise ValueError("缺少 OpenRouter API Key。")
 
@@ -121,6 +125,7 @@ class OpenRouterJevAdapter:
         evidence_text: str = "",
         prepare_evidence: Callable[[], str] | None = None,
         evidence_basis: EvidenceBasis | None = None,
+        fallback_abstract: Callable[[], ReferenceLookupResult] | None = None,
     ) -> JevJudgmentResult:
         """``evidence_basis`` 有值時，adapter 不再自己去查，直接用給進來的證據評分。
 
@@ -161,7 +166,7 @@ class OpenRouterJevAdapter:
             # 證據已經由呼叫端備好，不再查一次。能不能評分只看有沒有文字，
             # 不看 source_status：全文那條路的狀態不在 ReferenceLookupResult 裡。
             lookup_failed = False
-            abstract = evidence_text.strip()
+            abstract = evidence_text if evidence_text.strip() else ""
             supplied_basis: EvidenceBasis | None = evidence_basis if abstract else None
         else:
             if lookup_abstract is not None:
@@ -192,15 +197,36 @@ class OpenRouterJevAdapter:
         if self._resolve_abstract_title and abstract:
             state["verified_source_title"] = reference.title.strip() or title
             question = _SUPPORT_WITH_SOURCE_IDENTITY
+        if self.complete_source:
+            state["reference_number"] = reference_number(pair.ref_id) if pair.ref_id else pair.ref_number
+        fallback_note = ""
         try:
-            decision = self._ask(state, "citation_support", question)
+            try:
+                decision = self._ask(state, "citation_support", question)
+            except DecisionError as error:
+                if not (self.complete_source and error.input_limit and evidence_basis is EvidenceBasis.FULL_TEXT):
+                    raise
+                replacement = fallback_abstract() if fallback_abstract else None
+                if (replacement is None or replacement.ref_number != pair.ref_number
+                        or replacement.source_status is not SourceStatus.GOT_ABSTRACT or not replacement.abstract.strip()):
+                    return replace(judgment, evidence_basis=EvidenceBasis.UNAVAILABLE,
+                                   status=JudgmentStatus.UNVERIFIABLE,
+                                   error_message="已取得全文，但全文超過 JEV 輸入上限，且沒有可用的完整摘要。")
+                fallback_note = "已取得全文，但全文超過 JEV 輸入上限，已改用完整摘要。"
+                evidence_basis = EvidenceBasis.ABSTRACT
+                state.update(evidence_type=evidence_basis.value, evidence=replacement.abstract)
+                decision = self._ask(state, "citation_support", question)
             raw_score = _probability(decision.answer.get("noul"))
         except DecisionError as error:
+            if self.complete_source and error.input_limit:
+                return replace(judgment, evidence_basis=EvidenceBasis.UNAVAILABLE,
+                               status=JudgmentStatus.UNVERIFIABLE,
+                               error_message=fallback_note + f"{evidence_basis.value}超過 JEV 輸入上限。")
             return replace(
                 judgment,
                 evidence_basis=evidence_basis,
                 status=JudgmentStatus.SUPPORT_ERROR,
-                error_message=str(error),
+                error_message=fallback_note + str(error),
                 stop_batch=error.stop_batch,
             )
 
@@ -214,8 +240,10 @@ class OpenRouterJevAdapter:
             support_model=decision.model,
             support_request_id=decision.request_id,
             support_source_title=state.get("verified_source_title", ""),
+            error_message=fallback_note,
+            source_text_sent=state["evidence"] if self.complete_source else "",
         )
-        if (self._include_evidence_excerpt and evidence_basis is EvidenceBasis.ABSTRACT
+        if (not self.complete_source and self._include_evidence_excerpt and evidence_basis is EvidenceBasis.ABSTRACT
                 and support_band(score) is not SupportBand.SUPPORTED):
             judgment = self._find_evidence_excerpt(pair.claim_text, abstract, judgment)
         return judgment
@@ -262,7 +290,15 @@ class OpenRouterJevAdapter:
                 payload = json.load(response)
         except HTTPError as error:
             status = error.code
+            details = {}
+            if status in (400, 422) and error.fp is not None:
+                try:
+                    details = json.loads(error.read(64 * 1024))
+                except (ValueError, OSError):
+                    pass
             error.close()
+            if input_too_long(status, details):
+                raise DecisionError(SOURCE_LIMIT, input_limit=True) from None
             messages = {
                 401: "OpenRouter 拒絕驗證，請確認 API Key。",
                 402: "OpenRouter 額度不足或金鑰已達用量上限。",
@@ -276,6 +312,8 @@ class OpenRouterJevAdapter:
         except ValueError:
             raise DecisionError("OpenRouter 回應無法解析。") from None
 
+        if input_too_long(200, payload):
+            raise DecisionError(SOURCE_LIMIT, input_limit=True)
         answers = payload.get("answers") if isinstance(payload, dict) else None
         answer = answers.get(name) if isinstance(answers, dict) else None
         if not isinstance(answer, dict) or answer.get("type") != question["type"]:

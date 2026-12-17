@@ -143,20 +143,9 @@ def test_each_ref_number_box_belongs_to_one_file_not_to_a_position():
     assert keys == {f"manual_ref_{file_id}" for file_id in file_ids}
 
 
-def test_turning_off_the_evidence_layer_warns_that_uploads_will_be_ignored():
+def test_manual_upload_has_no_evidence_selection_toggle():
     app = started()
-    manual_uploader(app).set_value([MARKDOWN]).run()
-    app.number_input[0].set_value(3).run()
-
-    app.toggle(key="use_evidence_layer").set_value(False).run()
-
-    assert any("不會被使用" in message.value for message in app.warning)
-
-
-def test_the_evidence_layer_is_on_by_default():
-    app = started()
-
-    assert app.session_state["use_evidence_layer"] is True
+    assert all(toggle.key != "use_evidence_layer" for toggle in app.toggle)
 
 
 def test_the_mock_run_still_works_and_is_untouched_by_the_upload_box():
@@ -310,8 +299,7 @@ def test_without_an_upload_the_same_reference_has_no_full_text_to_judge(monkeypa
     assert not app.exception
     supports = [state for question, state in zip(stub.questions, stub.states)
                 if question == "citation_support"]
-    assert supports, "沒有問到 Q2 的話，下面那句 all(...) 會空通過"
-    assert all("reduces treatment time by 40%" not in state["evidence"] for state in supports)
+    assert not supports
     [row] = app.session_state["analysis_rows"]
     assert row.method_a.evidence_basis.value != "全文"
 
@@ -399,7 +387,7 @@ def test_a_rejected_upload_says_why_in_the_results_table(monkeypatch):
     # 這一列最後是「篇名」，因為自動那條路也拿不到東西，於是走既有的用篇名評分
     # （組內 2026-11-27 的決定）。那條路本來就可能給出不支持，不是這個上傳造成的，
     # 統計時本來就要用「判斷依據＝篇名」把這些列篩掉。
-    assert record["方法 A 判斷依據"] == "篇名"
+    assert record["方法 A 判斷依據"] == "無可用證據"
     assert record["方法 A 判斷依據"] != "全文"
 
 
@@ -495,19 +483,6 @@ def test_the_file_is_shown_next_to_the_reference_it_will_stand_in_for():
     shown = " ".join(caption.value for caption in app.caption)
     assert "[7] walters.md" in shown
     assert "A large language model pipeline" in shown   # [7] 現在指的是這一篇
-
-
-def test_the_plan_is_not_advertised_while_the_evidence_layer_is_off():
-    """開關關掉時不可以又說「不會被使用」又說「比對時會使用」。"""
-
-    app = started()
-    manual_uploader(app).set_value([MARKDOWN]).run()
-    app.number_input[0].set_value(3).run()
-
-    app.toggle(key="use_evidence_layer").set_value(False).run()
-
-    assert any("不會被使用" in message.value for message in app.warning)
-    assert not any("比對時會使用" in message.value for message in app.success)
 
 
 def test_a_rejected_upload_is_still_explained_when_the_abstract_route_works(monkeypatch):

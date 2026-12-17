@@ -454,14 +454,13 @@ def test_missing_key_preserves_pairing_and_uses_no_network(monkeypatch):
     ("choice", "provider", "source_status", "basis", "band", "sequence"),
     [
         ("related", "semantic_scholar", "拿到摘要", "摘要", "不確定",
-         ["title_relevance", "semantic_scholar", "citation_support", "evidence_excerpt"]),
+         ["semantic_scholar", "title_relevance", "citation_support"]),
         ("uncertain", "openalex", "拿到摘要", "摘要", "不確定",
-         ["title_relevance", "semantic_scholar", "openalex", "citation_support", "evidence_excerpt"]),
-        # 全文與摘要都拿不到 → 用篇名評分（陳祖旭 2026-11-27 的做法）。
-        # 「判斷依據＝篇名」就是評估時要篩掉這些列的依據。
-        ("uncertain", "", "查不到", "篇名", "不確定",
-         ["title_relevance", "semantic_scholar", "openalex", "citation_support"]),
-        ("unrelated", "", "Q1 停止未查詢", "篇名", "不支持", ["title_relevance"]),
+         ["semantic_scholar", "openalex", "title_relevance", "citation_support"]),
+        ("uncertain", "", "查不到", "無可用證據", "無法查核",
+         ["semantic_scholar", "openalex", "title_relevance"]),
+        ("unrelated", "", "查不到", "篇名", "不支持",
+         ["semantic_scholar", "openalex", "title_relevance"]),
     ],
 )
 def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
@@ -490,6 +489,10 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     lookup_client = Mock()
     lookup_client.get.side_effect = lookup
     monkeypatch.setattr("src.reference_lookup.RequestsClient", lambda **kwargs: lookup_client)
+    from src.fulltext_sources import FullTextResult, FullTextStatus
+    monkeypatch.setattr("src.fulltext_sources.FullTextFetcher.fetch",
+                        lambda *_: FullTextResult(FullTextStatus.NO_OPEN_ACCESS))
+    monkeypatch.setattr("src.source_evidence.EvidenceResolver._match", lambda self, raw, meta: (meta, ""))
 
     b_requests = []
 
@@ -511,10 +514,6 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     app.text_area[0].set_value(PAIR.claim_text)
     app.text_area[1].set_value(PAIR.ref_raw)
     app.toggle[0].set_value(False)
-    # 這個案例守的是**只查摘要**那條舊路徑（Q1 → 摘要 → Q2 的呼叫順序）。
-    # app.py 2026-11-28 起預設改走取證層（全文優先），所以這裡明確關掉開關；
-    # 要讓這些案例跑新路徑，把下面這行刪掉即可。
-    app.toggle(key="use_evidence_layer").set_value(False)
     app.button[1].click().run()
     assert not app.exception
     assert stub.events == sequence
@@ -540,7 +539,8 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
             "": TITLE.title,
         }
         assert stub.states[1]["evidence"] == expected_evidence[provider]
-        assert record["方法 A 摘要節錄"] == (expected_evidence[provider] if provider else "")
+        assert "方法 A 摘要節錄" not in record
+        assert stub.states[1]["reference_number"] == PAIR.ref_number
         sent_title = stub.states[1].get("verified_source_title")
         audit = json.loads(record["方法 A 查核紀錄"])
         assert sent_title == (TITLE.title if provider else None)

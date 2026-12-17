@@ -88,8 +88,7 @@ def test_full_text_evidence_reaches_jev_and_is_labelled_as_full_text(monkeypatch
     assert row.to_record()["方法 A 判斷依據"] == "全文"
 
 
-def test_only_the_retrieved_passage_is_sent_not_the_whole_document(monkeypatch):
-    """送進去的是檢索出來的句子，不是整篇。整篇又貴又稀釋重點。"""
+def test_the_full_document_is_sent_including_unmatched_paragraphs(monkeypatch):
     stub = Stub(monkeypatch)
     padding = " ".join(f"Unrelated background sentence number {n}." for n in range(200))
     resolver = resolver_returning(full_text_evidence(text=FULL_TEXT + " " + padding))
@@ -98,8 +97,7 @@ def test_only_the_retrieved_passage_is_sent_not_the_whole_document(monkeypatch):
                           evidence_resolver=resolver)
 
     sent = stub.states[1]["evidence"]
-    assert "reduces treatment time" in sent
-    assert len(sent) < 2000, "整篇被原封不動送進去了"
+    assert sent == FULL_TEXT + " " + padding
 
 
 def test_an_abstract_fallback_is_labelled_as_an_abstract(monkeypatch):
@@ -314,14 +312,14 @@ def test_one_broken_pair_does_not_take_the_whole_batch_down(monkeypatch):
         full_text_evidence(ref_number=2,
                            reference=ReferenceLookupResult(2, "Another study")),
     ]
-    original = pipeline_module.select_evidence
+    original = pipeline_module.complete_text
 
-    def explode(claim, text, **kwargs):
+    def explode(text):
         if resolver.resolve.call_count == 1:
             raise IndexError("list index out of range")
-        return original(claim, text, **kwargs)
+        return original(text)
 
-    monkeypatch.setattr(pipeline_module, "select_evidence", explode)
+    monkeypatch.setattr(pipeline_module, "complete_text", explode)
 
     rows = run_method_a_pipeline(pairs, None, OpenRouterJevAdapter("test-placeholder"),
                                  evidence_resolver=resolver)

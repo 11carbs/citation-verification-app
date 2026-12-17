@@ -18,7 +18,7 @@ from src.results_dashboard import PairOutcome, UNVERIFIABLE
 
 
 COLUMNS = ("判斷結果", "分數", "依據", "原因", "引用句", "原句", "引用標記",
-           "被引文獻", "被引文獻篇名", "連結", "來源證據", "pair_id", "ref_id", "status")
+           "被引文獻", "被引文獻篇名", "連結", "來源文字", "pair_id", "ref_id", "status")
 
 
 def evidence_sent(row: dict) -> str:
@@ -31,6 +31,8 @@ def evidence_sent(row: dict) -> str:
     sent = (model.get("input") or {}).get("evidence")
     if isinstance(sent, str) and sent.strip():
         return sent
+    if row.get("status") in {"unverifiable", "source_input_limit"}:
+        return ""
     evidence = row.get("evidence") or {}
     text = evidence.get("text")
     return text if isinstance(text, str) else ""
@@ -75,14 +77,17 @@ def build_result_rows(results: list[dict], variant: str,
             "判斷結果": outcome.category,
             "分數": "" if outcome.score is None else (str(outcome.score) if direct else f"{outcome.score:.2f}"),
             "依據": outcome.basis if outcome.category != UNVERIFIABLE else "",
-            "原因": outcome.reason,
+            "原因": outcome.reason or (
+                (row.get("evidence") or {}).get("note", "")
+                if "已取得全文，但全文超過 JEV 輸入上限" in (row.get("evidence") or {}).get("note", "") else ""
+            ),
             "引用句": case.get("claim_text", ""),
             "原句": (originals or {}).get(pair_id, ""),
             "引用標記": case.get("citation_marker", ""),
             "被引文獻": case.get("ref_raw", ""),
             "被引文獻篇名": reference.get("title") or case.get("title") or "",
             "連結": _reference_link(case, reference),
-            "來源證據": evidence_sent(row),
+            "來源文字": evidence_sent(row),
             "pair_id": pair_id,
             "ref_id": case.get("ref_id", ""),
             "status": outcome.status,
@@ -107,12 +112,12 @@ def filter_rows(rows: list[dict], category: str | None) -> list[dict]:
 def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     """utf-8-sig，Excel 開中文不會變亂碼。"""
     buffer = io.StringIO()
-    extra = tuple(dict.fromkeys(key for row in rows for key in row if key not in COLUMNS))
+    extra = tuple(dict.fromkeys(key for row in rows for key in row if key not in COLUMNS and key != "來源證據"))
     columns = COLUMNS + extra
     writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow({name: row.get(name, "") for name in columns})
+        writer.writerow({name: row.get(name, row.get("來源證據", "") if name == "來源文字" else "") for name in columns})
     return buffer.getvalue().encode("utf-8-sig")
 
 

@@ -17,6 +17,7 @@ from uuid import uuid4
 import requests
 from urllib3.exceptions import HTTPError as PooledHTTPError
 
+from src.complete_source import SOURCE_LIMIT, input_too_long
 from src.jev_adapter import (
     DECISIONS_URL, DEFAULT_MODEL, Decision, DecisionError, _probability, _read_title_decision,
     _SUPPORT_QUESTION, _SUPPORT_WITH_SOURCE_IDENTITY, _TITLE_QUESTION,
@@ -225,8 +226,14 @@ class OpenRouterTransport:
                 status = exc.code
                 if status == 429 or endpoint != CHAT_URL and status in {500, 502, 503, 504}:
                     retry_delay = _retry_seconds(exc.headers.get("Retry-After", "") if exc.headers else "", attempt)
+                details = {}
+                if endpoint == DECISIONS_URL and status in (400, 422) and exc.fp is not None:
+                    try:
+                        details = json.loads(exc.read(64 * 1024))
+                    except (ValueError, OSError):
+                        pass
                 exc.close()
-                error = f"OpenRouter HTTP {status}"
+                error = SOURCE_LIMIT if endpoint == DECISIONS_URL and input_too_long(status, details) else f"OpenRouter HTTP {status}"
             except (OSError, HTTPException, PooledHTTPError):
                 # No automatic replay of a billable call when no HTTP status is known.
                 error = "OpenRouter 連線失敗或逾時，請求結果不明"
@@ -301,8 +308,10 @@ class StageTwoModels:
         return {**result, "status": "completed", "choice": answer["choice"],
                 "probabilities": answer["probabilities"], "confidence": parsed.confidence}
 
-    def q2(self, variant: str, claim: str, title: str, basis: str, evidence: str) -> dict:
+    def q2(self, variant: str, claim: str, title: str, basis: str, evidence: str, ref_number=None) -> dict:
         state = {"claim": claim, "evidence_type": basis, "evidence": evidence}
+        if ref_number is not None:
+            state["reference_number"] = ref_number
         if basis == EvidenceBasis.TITLE:
             prompt = "jev-title-fallback-v1"
             question = _SUPPORT_QUESTION
@@ -313,6 +322,8 @@ class StageTwoModels:
             state["verified_source_title"] = title
         response = self._ask(state, "citation_support", question)
         result = {"prompt_version": prompt, "input": state, "api": response.audit}
+        if response.error == SOURCE_LIMIT or input_too_long(200, response.payload):
+            return {**result, "status": "input_limit", "error": SOURCE_LIMIT}
         if response.error:
             return {**result, "status": "api_error", "error": response.error}
         try:

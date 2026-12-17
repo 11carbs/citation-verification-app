@@ -56,7 +56,7 @@ def test_the_evidence_column_is_what_the_model_actually_read():
 
     assert evidence_sent(rows[0]) == "送進模型的那一段"
     built = build_result_rows(rows, "jev-v1", classify_results(rows, "jev-v1"))
-    assert built[0]["來源證據"] == "送進模型的那一段"
+    assert built[0]["來源文字"] == "送進模型的那一段"
 
 
 def test_each_pair_appears_once_even_though_several_methods_ran_on_it():
