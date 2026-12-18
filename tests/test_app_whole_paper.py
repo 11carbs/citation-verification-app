@@ -113,7 +113,7 @@ def test_an_unreadable_upload_never_falls_back_to_the_pasted_demo_text(tmp_path,
     assert app.session_state["paper_extraction"] is None
 
 
-def test_comparing_shows_four_summary_cards_and_the_per_row_table(tmp_path, monkeypatch):
+def test_comparing_shows_tfu_summary_cards_and_the_per_row_table(tmp_path, monkeypatch):
     app = uploaded(tmp_path, monkeypatch, claims=2)
 
     start_button(app).click().run()
@@ -122,10 +122,10 @@ def test_comparing_shows_four_summary_cards_and_the_per_row_table(tmp_path, monk
     assert app.session_state["paper_review"] is not None
     page = "\n".join(texts(app, "markdown"))
     summary_cards = [text for text in texts(app, "markdown") if "font-size:2.4rem" in text]
-    assert len(summary_cards) == 4
-    assert all(name in "\n".join(summary_cards) for name in ("總計", "正確", "錯誤", "無法查核"))
+    assert len(summary_cards) == 5
+    assert all(name in "\n".join(summary_cards) for name in ("總計", "支持", "不支持", "資訊不足", "無法查核"))
     assert all(name not in "\n".join(summary_cards) for name in ("輕微錯誤", "嚴重錯誤"))
-    for name in ("總計", "確定支持", "輕微錯誤", "嚴重錯誤", "無法查核"):
+    for name in ("總計", "支持", "不支持", "資訊不足", "無法查核"):
         assert name in page
     # 逐筆表是自己畫的 HTML 表，四個欄位名稱都要在
     for column in ("判斷結果", "引用句", "被引文獻", "查核依據"):
@@ -175,7 +175,7 @@ def test_the_old_pasted_flow_still_runs_when_no_paper_is_uploaded(tmp_path, monk
     start_button(app).click().run()
 
     assert not app.exception
-    assert app.session_state["show_results"] is True
+    assert app.session_state["pasted_review"]["results"]
 
 
 def test_a_second_paper_with_the_same_filename_replaces_the_first(tmp_path, monkeypatch):
@@ -399,9 +399,12 @@ def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monke
 
     originals = app.session_state["paper_original_claims"]
     assert originals, "一句引兩篇卻沒有切出子句"
-    sent = {row["case"]["claim_text"] for row in app.session_state["paper_review"]["results"]}
-    assert len(sent) > 1, f"兩筆配對送出了同一段文字：{sent}"
-    assert all(len(text) < len(next(iter(originals.values()))) for text in sent)
+    for row in app.session_state["paper_review"]["results"]:
+        original = originals[row["case"]["pair_id"]]
+        if row["variant"] == "jev-tfu":
+            assert row["case"]["claim_text"] == original
+        else:
+            assert len(row["case"]["claim_text"]) < len(original)
 
 
 def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch):
@@ -428,11 +431,15 @@ def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch
 
     assert not app.exception
     page = "\n".join(texts(app, "markdown"))
-    assert "原句：" in page
+    assert "送進比對：" in page
     assert any("一句引多篇" in text for text in texts(app, "caption"))
     assert len(scope_calls) == 1, "主畫面不能再切一次，也不能略過共用入口"
     originals = app.session_state["paper_original_claims"]
     assert all(pair["claim_text"] == originals[pair["pair_id"]] for pair in scope_calls[0]["ready_pairs"])
+    rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
+    assert rows and all(row["引用句"] == originals[row["pair_id"]] for row in rows)
+    assert "分數" not in rows[0]
+    app.radio(key="paper_method").set_value("llm-direct").run()
     rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
     assert rows and all(row["原句"] == originals[row["pair_id"]] for row in rows)
     assert all(row["引用句"] != row["原句"] for row in rows)

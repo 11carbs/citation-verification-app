@@ -25,7 +25,7 @@ from src.stage_two_inputs import (
     CONFLICT_STATUSES, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_TITLE_CHARS, SNAPSHOT_VERSION, EvidenceSnapshot, InputCase,
     PreparedReference, audit_json, canonical, fingerprint, snapshot_binding,
 )
-from src.stage_two_models import BudgetExhausted, VARIANTS, prompt_manifest
+from src.stage_two_models import BudgetExhausted, VARIANTS, WEB_JEV, prompt_manifest
 
 
 class Checkpoint:
@@ -159,9 +159,11 @@ def _runtime() -> dict:
 def make_manifest(inputs: list[InputCase], variants: tuple[str, ...], *,
                   seed: int, documents: int | None, per_document: int | None,
                   jev_model: str, llm_model: str, simulated: bool, settings: dict | None = None) -> dict:
-    if not inputs or not variants or len(set(variants)) != len(variants) or any(v not in VARIANTS for v in variants):
+    if not inputs or not variants or len(set(variants)) != len(variants) or any(v not in (*VARIANTS, WEB_JEV) for v in variants):
         raise ValueError("請提供有效輸入與不重複的實驗版本。")
     complete_source = (settings or {}).get("source_input") == COMPLETE_SOURCE
+    if WEB_JEV in variants and not complete_source:
+        raise ValueError("網站 Choice 判斷只接受完整來源流程")
     evidence_rules = {"snapshot_version": SNAPSHOT_VERSION,
                       "pipeline": COMPLETE_SOURCE if complete_source else "title-fulltext-passages-abstract",
                       "limits_chars": {"claim": MAX_CLAIM_CHARS, "title": MAX_TITLE_CHARS}}
@@ -322,7 +324,7 @@ class StageTwoRunner:
         if problem is None:
             return False
         # Include prior variants even if the continuation was originally requested for a subset.
-        affected = tuple(variant for variant in VARIANTS if variant != "llm-direct"
+        affected = tuple(variant for variant in (*VARIANTS, WEB_JEV) if variant != "llm-direct"
                          and (variant in variants or self.checkpoint.read(key, variant)))
         details = {**asdict(reference), "identity_state": reference.identity_state,
                    "source_identity": reference.source_identity} if reference else {}
@@ -388,6 +390,12 @@ class StageTwoRunner:
 
     def _run_jev(self, item: InputCase, reference: PreparedReference, variants: list[str]) -> None:
         case = item.case
+        if WEB_JEV in variants and item.original_claim:
+            case = replace(case, claim_text=item.original_claim)
+            if len(case.claim_text) > MAX_CLAIM_CHARS:
+                for variant in variants:
+                    self._record(item, variant, reference, status="input_limit", error="原始引用句過長")
+                return
         q1 = self.checkpoint.read(case.key, "q1")
         if q1 is None or (self.retry_api_errors and q1["status"] == "api_error"):
             q1 = self._call(self.models.q1, case.claim_text, reference.title)
@@ -429,6 +437,16 @@ class StageTwoRunner:
             result = self._call(self.models.q2, variant, case.claim_text, reference.title, evidence.basis, evidence.text)
             self._record(item, variant, reference, q1=q1, evidence=evidence, model_result=result)
 
+    def _verified_source(self, evidence, reference):
+        return self.checkpoint.simulated or (
+            evidence.identity_status == "linked_to_checked_reference"
+            and (reference.identity_state == "checked"
+                 or (reference.identity_status == "low_score" and evidence.source in {"openalex", "organization_pdf"}))
+            and evidence.source_identity == reference.source_identity
+            and evidence.source_version == reference.version
+            and bool(evidence.text.strip())
+        )
+
     def _judge_complete_source(self, item, reference, variants, q1, evidence):
         case = item.case
         if evidence.basis not in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}:
@@ -438,7 +456,12 @@ class StageTwoRunner:
             return
         for variant in variants:
             actual = evidence
-            args = (variant, case.claim_text, reference.title)
+            if variant == WEB_JEV and not self._verified_source(actual, reference):
+                self._record(item, variant, reference, q1=q1, evidence=actual, status="snapshot_unverified",
+                             error="來源身分或版本無法確認，未送出內容判斷")
+                continue
+            claim = item.original_claim if variant == WEB_JEV and item.original_claim else case.claim_text
+            args = (variant, claim, reference.title)
             number = reference_number(case.ref_id)
             rejected = (self.checkpoint.read(case.key, f"fulltext-limit:{variant}") or {}).get("model_result")
             result = rejected or self._call(self.models.q2, *args, actual.basis, actual.text, number)
@@ -461,6 +484,10 @@ class StageTwoRunner:
                     self._record(item, variant, reference, q1=q1, evidence=actual,
                                  status="source_input_limit", error=actual.note + "；沒有可用的完整摘要")
                     continue
+                if variant == WEB_JEV and not self._verified_source(actual, reference):
+                    self._record(item, variant, reference, q1=q1, evidence=actual, status="snapshot_unverified",
+                                 error="全文超限且摘要身分無法確認")
+                    continue
                 result = self._call(self.models.q2, *args, actual.basis, actual.text, number)
             self._record(item, variant, reference, q1=q1, evidence=actual, model_result=result)
 
@@ -468,10 +495,12 @@ class StageTwoRunner:
                 *, q1: dict | None = None, evidence: EvidenceSnapshot | None = None,
                 model_result: dict | None = None, status: str = "", error: str = "", label: str | None = None) -> None:
         case = item.case
+        if variant == WEB_JEV and item.original_claim:
+            case = replace(case, claim_text=item.original_claim)
         evidence_id = None
         # Preserve the original Crossref attempt in the preparation checkpoint.
         # Only the result using this independently checked source is upgraded.
-        if (self.checkpoint.complete_source and variant == "jev-v1" and reference
+        if (self.checkpoint.complete_source and variant in ("jev-v1", WEB_JEV) and reference
                 and reference.identity_status == "low_score" and evidence
                 and evidence.identity_status == "linked_to_checked_reference"
                 and evidence.source in {"openalex", "organization_pdf"}

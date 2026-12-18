@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from html import escape
 from pathlib import Path
 from uuid import uuid4
@@ -11,11 +10,11 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from src.citation_parser import CitationParseError
 from src.document_conversion import ConversionError, convert_document
-from src.fulltext_sources import FullTextFetcher, ManualUpload
+from src.fulltext_sources import ManualUpload
 from src.handoff_bundle import HandoffValidationError, build_handoff_bundle
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.sticky_default import follow_suggestion
@@ -23,27 +22,16 @@ from src.result_table import (
     build_result_rows, filter_rows, highlight_marker, rows_to_csv_bytes,
 )
 from src.results_dashboard import (
-    CATEGORIES, CATEGORY_DEFINITIONS, UNVERIFIABLE, classify_results, count_categories,
+    UNVERIFIABLE, classify_results, count_categories,
     unverifiable_reasons,
 )
-from src.stage_two_web import direct_cache_path, run_pasted_direct, run_web_review
+from src.stage_two_models import WEB_JEV
+from src.stage_two_web import direct_cache_path, run_pasted_review_items, run_web_review
 from src.whole_paper import extract_whole_paper
-from src.jev_adapter import OpenRouterJevAdapter
-from src.mock_adapters import MockJevAdapter, MockReferenceLookupAdapter
 from src.mock_data import MOCK_CLAIM, MOCK_REFERENCES
 from src.pairing import build_pairing_outcome
-from src.pipeline import run_method_a_pipeline
 from src.reference_parser import parse_reference_list
-from src.presentation import (
-    build_output_dataframe,
-    dataframe_to_csv_bytes,
-    style_output_dataframe,
-    summarize_shared_claims,
-)
-from src.reference_lookup import SCHOLAR_REQUEST_SCHEDULE, ReferenceLookupAdapter, RequestsClient
-from src.schemas import AnalysisRow, CitationPair, DirectJudgment, ReferenceMatchStatus
-from src.source_evidence import EvidenceResolver
-from src.validation import IssueSeverity, validate_required_inputs
+from src.validation import validate_required_inputs
 
 
 # 轉檔那一層支援的副檔名（見 FullTextFetcher.fetch_upload）。少列一個，使用者就
@@ -59,19 +47,12 @@ PAPER_UPLOAD_MB = 30
 # 結果頁四個類別的顏色。沿用既有結果表的支持分級配色，一頁不要有兩種綠。
 CATEGORY_TONES = {
     "總計": ("#F2F4F7", "#17243B"),
-    "正確": ("#E8F5E9", "#1B5E20"),
-    "錯誤": ("#FDECEC", "#B42318"),
-    "確定支持": ("#E8F5E9", "#1B5E20"),
-    "輕微錯誤": ("#FFF3E0", "#A65300"),
-    "嚴重錯誤": ("#FDECEC", "#B42318"),
+    "支持": ("#E8F5E9", "#1B5E20"),
+    "資訊不足": ("#FFF3E0", "#A65300"),
+    "不確定": ("#FFF3E0", "#A65300"),
+    "不支持": ("#FDECEC", "#B42318"),
     "無法查核": ("#F2F4F7", "#475467"),
 }
-
-CATEGORY_TONES.update({
-    "支持": CATEGORY_TONES["確定支持"],
-    "不確定": CATEGORY_TONES["輕微錯誤"],
-    "不支持": CATEGORY_TONES["嚴重錯誤"],
-})
 
 
 st.set_page_config(
@@ -84,12 +65,6 @@ st.set_page_config(
 def initialize_state() -> None:
     st.session_state.setdefault("claim_text", MOCK_CLAIM)
     st.session_state.setdefault("reference_text", MOCK_REFERENCES)
-    st.session_state.setdefault("show_results", False)
-    st.session_state.setdefault("analysis_rows", [])
-    st.session_state.setdefault("result_issues", [])
-    st.session_state.setdefault("result_mode", "")
-    st.session_state.setdefault("reference_cooldowns", {})
-    st.session_state.setdefault("scholar_abstracts", {})
     st.session_state.setdefault("use_mock_pipeline", True)
     st.session_state.setdefault("manual_round", 0)
     st.session_state.setdefault("manual_upload_plan", {})
@@ -100,6 +75,7 @@ def initialize_state() -> None:
     st.session_state.setdefault("paper_file_id", "")
     st.session_state.setdefault("paper_error", "")
     st.session_state.setdefault("paper_review", None)
+    st.session_state.setdefault("pasted_review", None)
     st.session_state.setdefault("paper_original_claims", {})
 
 
@@ -121,11 +97,8 @@ def clear_form() -> None:
     st.session_state.paper_file_id = ""
     st.session_state.paper_error = ""
     st.session_state.paper_review = None
+    st.session_state.pasted_review = None
     st.session_state.paper_original_claims = {}
-    st.session_state.show_results = False
-    st.session_state.analysis_rows = []
-    st.session_state.result_issues = []
-    st.session_state.result_mode = ""
 
 
 def read_api_key(name: str) -> str:
@@ -223,71 +196,6 @@ def collect_manual_uploads() -> dict[int, ManualUpload]:
     return st.session_state.get("manual_upload_plan") or {}
 
 
-def build_evidence_resolver() -> EvidenceResolver:
-    """取全文 → 退摘要 的單一入口，手動上傳優先（現行架構第 3 點）。"""
-
-    reference_adapter = build_reference_adapter()
-    return EvidenceResolver(
-        FullTextFetcher(openalex_key=read_api_key("OPENALEX_API_KEY")),
-        reference_adapter,
-        manual_uploads=collect_manual_uploads(),
-    )
-
-
-def build_reference_adapter() -> ReferenceLookupAdapter:
-    return ReferenceLookupAdapter(
-        s2_key=read_api_key("S2_API_KEY"),
-        openalex_key=read_api_key("OPENALEX_API_KEY"),
-        http=RequestsClient(
-            cooldowns=st.session_state.reference_cooldowns,
-            scholar_schedule=SCHOLAR_REQUEST_SCHEDULE,
-            request_source=os.environ.get("CITATION_REQUEST_SOURCE", "streamlit-app"),
-        ),
-        scholar_cache=st.session_state.scholar_abstracts,
-    )
-
-
-def analyze_pairs(pairs: list[CitationPair]) -> tuple[list[AnalysisRow], str]:
-    simulated = st.session_state.use_mock_pipeline
-    api_key = "" if simulated else read_api_key("OPENROUTER_API_KEY")
-    if not simulated and not api_key:
-        return [AnalysisRow(pair=pair) for pair in pairs], "missing_key"
-    session_cache = direct_cache_path(st.session_state, st.query_params)
-    direct = run_pasted_direct(pairs, paper_review_folder() / "pasted",
-                               {"OPENROUTER_API_KEY": api_key}, simulated=simulated,
-                               direct_cache=session_cache,
-                               retry_errors=st.session_state.get("retry_direct_errors", False))
-    if simulated:
-        rows = run_method_a_pipeline(pairs, MockReferenceLookupAdapter(), MockJevAdapter())
-        return _attach_direct_rows(rows, direct), "mock"
-
-    jev_adapter = OpenRouterJevAdapter(api_key, title_only_scoring=False, complete_source=True)
-    rows = run_method_a_pipeline(pairs, None, jev_adapter, evidence_resolver=build_evidence_resolver())
-    return _attach_direct_rows(rows, direct), "jev"
-
-
-def _attach_direct_rows(rows, records):
-    updated = []
-    for row in rows:
-        record = records.get(row.pair.pair_id) or {}
-        result = record.get("model_result") or {}
-        api = result.get("api") or {}
-        status = record.get("status")
-        text = {"completed": "完成", "api_error": "API 失敗", "review_required": "配對待核對",
-                "missing_title": "缺少篇名", "identity_conflict": "書目身分衝突",
-                "input_limit": "輸入超過上限", "request_unknown": "請求結果未確認"}.get(status, "尚未執行")
-        if record.get("error"):
-            text += "：" + record["error"]
-        direct = DirectJudgment(
-            text, api.get("model", ""), api.get("request_id", ""),
-            raw_score=result.get("raw_score"),
-            classification=record.get("label") or "",
-            title=(result.get("input") or {}).get("title", ""), audit=api,
-        )
-        updated.append(replace(row, direct_judgment=direct))
-    return updated
-
-
 def _store_paper(name, file_id, outcome, bundle, error) -> None:
     """把一次擷取的結果一次寫完。
 
@@ -297,6 +205,7 @@ def _store_paper(name, file_id, outcome, bundle, error) -> None:
     rerun 都會因為記號相符而跳過重試，畫面就永遠停在「收到檔案但沒有擷取結果」。
     """
 
+    st.session_state.pasted_review = None
     st.session_state.paper_name = name
     st.session_state.paper_file_id = file_id
     st.session_state.paper_extraction = outcome
@@ -332,7 +241,7 @@ def extract_uploaded_paper(item) -> None:
 
 
 def run_pasted_review() -> None:
-    """舊版的貼上輸入流程。行為完全不變，只是從按鈕裡抽出來成為一支函式。"""
+    st.session_state.pasted_review = None
 
     input_issues = validate_required_inputs(
         st.session_state.claim_text,
@@ -341,7 +250,6 @@ def run_pasted_review() -> None:
     if input_issues:
         for issue in input_issues:
             st.error(issue.message)
-        st.session_state.show_results = False
         return
     try:
         outcome = build_pairing_outcome(
@@ -350,14 +258,28 @@ def run_pasted_review() -> None:
         )
     except CitationParseError as error:
         st.error(str(error))
-        st.session_state.show_results = False
+        return
+    for issue in outcome.issues:
+        st.warning(issue.message)
+    if not outcome.pairs:
+        st.warning("段落中沒有偵測到可解析的 IEEE 數字引用。")
+        return
+    simulated = st.session_state.use_mock_pipeline
+    config = {} if simulated else {
+        key: read_api_key(key) for key in ("OPENROUTER_API_KEY", "OPENALEX_API_KEY", "S2_API_KEY")
+    }
+    if not simulated and not config["OPENROUTER_API_KEY"]:
+        st.warning("尚未設定 OpenRouter API Key，以下僅顯示引用配對。")
+        st.dataframe([{"引用句": p.claim_text, "被引文獻": p.ref_raw} for p in outcome.pairs])
         return
     with st.spinner("正在比對引用，請稍候。"):
-        rows, result_mode = analyze_pairs(outcome.pairs)
-    st.session_state.analysis_rows = rows
-    st.session_state.result_mode = result_mode
-    st.session_state.result_issues = outcome.issues
-    st.session_state.show_results = True
+        try:
+            st.session_state.pasted_review = run_pasted_review_items(
+                outcome.pairs, paper_review_folder() / "pasted", config, simulated=simulated,
+                uploads=collect_manual_uploads(), direct_cache=direct_cache_path(st.session_state, st.query_params),
+                retry_direct_errors=st.session_state.get("retry_direct_errors", False))
+        except (ValueError, OSError) as error:
+            st.error(str(error))
 
 
 def paper_review_folder():
@@ -389,7 +311,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
     bar = st.progress(0.0, text="正在準備比對")
     try:
         outcome, _ = run_web_review(
-            payload, ("jev-v1", "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
+            payload, (WEB_JEV, "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
             paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
             workers=workers, direct_cache=direct_cache_path(st.session_state, st.query_params),
             retry_direct_errors=st.session_state.get("retry_direct_errors", False),
@@ -409,12 +331,12 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
     st.session_state.paper_original_claims = originals
     if originals:
         st.caption(f"{len(originals)} 筆引用來自「一句引多篇」的句子，"
-                   "已改成只比對該筆負責的子句；逐筆表會同時顯示原句。")
+                   "方法 A 依原句及指定文獻判斷，方法 B 維持原有子句。")
     return outcome
 
 
 def category_cards(cards) -> None:
-    """Four summary cards; detailed results retain their original categories."""
+    """Show the same categories as the table and download."""
 
     columns = st.columns(len(cards))
     for column, (label, value, share) in zip(columns, cards):
@@ -445,10 +367,14 @@ def result_table(rows) -> None:
                  f'border-radius:10px;font-weight:600;white-space:nowrap">'
                  f'{escape(row["判斷結果"])}</span>')
         detail = f'分數 {escape(row["分數"]) if row["分數"] else "—"}'
+        if "JEV 分類" in row:
+            detail = "篇名相關性：" + escape(row["篇名相關性"] or "未判斷")
         if row["判斷結果"] == UNVERIFIABLE:
             detail = f'原因：{escape(row["原因"])}'
         elif row["依據"]:
             detail += f'<br>依據：{escape(row["依據"])}'
+        if row.get("手動上傳紀錄"):
+            detail += f'<br>{escape(row["手動上傳紀錄"])}'
         if row.get("錯誤詳情"):
             detail += f'<br>{escape(row["錯誤詳情"])}'
         reference = escape(row["被引文獻"])
@@ -457,7 +383,9 @@ def result_table(rows) -> None:
         if row["連結"]:
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
-        evidence = ("篇名直接判斷" if "模型分類" in row else escape(row.get("依據", ""))) or '<span style="color:#98A2B3">沒有可比對的來源文本</span>'
+        evidence = "篇名直接判斷" if "模型分類" in row else escape(row.get("依據", ""))
+        if row["判斷結果"] == UNVERIFIABLE:
+            evidence = '<span style="color:#98A2B3">未完成判斷</span>'
         claim_cell = (f'<div style="color:#101828;font-weight:700">'
                       f'送進比對：{highlight_marker(row["引用句"], row["引用標記"])}</div>')
         if row.get("原句"):
@@ -699,21 +627,33 @@ with st.container(border=True):
             else:
                 run_pasted_review()
 
-_review = st.session_state.paper_review
+_pasted = not paper_selected
+_review = st.session_state.pasted_review if _pasted else st.session_state.paper_review
 if _review is not None:
-    _outcome = st.session_state.paper_extraction
-    _bundle = st.session_state.paper_bundle
-    _total = len(_bundle.ready_pairs)
+    if _pasted:
+        _ready_ids = {case["pair_id"] for case in _review["cases"]}
+        _review_pairs = 0
+        _name = "貼上段落"
+        _refs = len({case["ref_id"] for case in _review["cases"]})
+    else:
+        _bundle = st.session_state.paper_bundle
+        _ready_ids = {pair.pair_id for pair in _bundle.ready_pairs}
+        _review_pairs = len(_bundle.review_pairs)
+        _name = st.session_state.paper_name
+        _refs = len(st.session_state.paper_extraction.references)
+    _total = len(_ready_ids)
     st.divider()
     with st.container(border=True):
         heading, download = st.columns([4, 1])
         with heading:
             st.subheader("摘要")
-            st.caption(f"{st.session_state.paper_name} · {len(_outcome.references)} 筆參考文獻"
+            st.caption(f"{_name} · {_refs} 筆參考文獻"
                        f" · {_total} 筆引用配對")
         _simulated = bool((_review.get("manifest") or {}).get("simulated"))
         if _simulated:
             st.warning("開發測試模式：以下分類來自模擬回應，不是真實判斷結果。")
+        elif use_mock_pipeline:
+            st.info("以下為上次使用 Jev 的真實查核結果，切換模式不會重新執行。")
         # 半途停下（限流、額度用完、中斷）也會照常匯出結果。不講的話，一組看起來
         # 完整的百分比其實只跑了一部分。
         _paused = (_review.get("summary") or {}).get("paused_reason")
@@ -722,29 +662,29 @@ if _review is not None:
         _methods = (_review.get("manifest") or {}).get("variants") or list(dict.fromkeys(
             row["variant"] for row in _review["results"] if row.get("variant")))
         _method = st.radio("判斷方法", _methods, horizontal=True, key="paper_method",
-                           help="方法 A（jev-*）比對取回來的全文或摘要；"
+                           format_func=lambda key: "方法 A（Jev）" if key == WEB_JEV else key,
+                           help="方法 A（Jev）比對取回來的全文或摘要；"
                                 "方法 B（llm-direct）目前只拿到引用句與篇名。") \
             if len(_methods) > 1 else (_methods[0] if _methods else "")
         _direct = _method == "llm-direct"
         if _direct:
             st.caption("方法 B 依引用句與被引文獻篇名給出支持分數，再依 0.40、0.70 分類為不支持、不確定或支持。")
-        # 只算真的送去比對的配對。查核流程會把配對不唯一的引用也一起送進去，
-        # 不濾掉的話它們會被算進分母以外的類別，百分比會超過 100%。
-        _ready_ids = {pair.pair_id for pair in _bundle.ready_pairs}
         _outcomes = classify_results(_review["results"], _method,
                                      pair_ids=_ready_ids, simulated=_simulated)
         _counts = count_categories(_outcomes, _total)
         _rows = build_result_rows(_review["results"], _method, _outcomes,
-                                  st.session_state.get("paper_original_claims"))
-        _review_pairs = len(_bundle.review_pairs)
+                                  st.session_state.paper_original_claims if _direct and not _pasted else {})
         with download:
             st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary",
-                               file_name=f"{st.session_state.paper_name or 'paper'}-citation-results.csv",
+                               file_name=f"{_name}-citation-results.csv",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
-        _categories = ("支持", "不確定", "不支持", UNVERIFIABLE) if _direct else CATEGORIES
-        _cards = [(name, value, share) for name, (_, value, share) in
-                  zip(("總計", *_categories), _counts.as_cards())]
-        category_cards(_counts.as_summary_cards())
+        _categories = (("支持", "不確定", "不支持", UNVERIFIABLE) if _direct
+                       else ("支持", "不支持", "資訊不足", UNVERIFIABLE))
+        _cards = [("總計", _total, 100.0)]
+        for name in _categories:
+            count = sum(row["判斷結果"] == name for row in _rows)
+            _cards.append((name, count, _counts.share(count)))
+        category_cards(_cards)
         if _direct:
             _cost = ((_review.get("summary") or {}).get("efficiency") or {}).get("methods", {}).get(_method, {})
             if _cost:
@@ -753,19 +693,15 @@ if _review is not None:
                            f"模型耗時 {_cost['llm_seconds']:.2f} 秒，已回報費用 US$ {_api['known_usd']:.6f}。"
                            + ("部分費用未回報。" if _api["incomplete_cost"] else ""))
         if _counts.not_run:
-            st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，正確、錯誤與無法查核的百分比以已執行的筆數為分母。"
+            st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，各類別的百分比以已執行的筆數為分母。"
                     f"尚未執行 {_counts.not_run} 筆已計入總計，但不計入百分比或判斷結果——還沒跑到是進度，不是查不到。"
                     "調高「本次查核幾筆」再按一次就會接著做。")
-        if not _direct:
-            st.caption("⚠️ 自動判斷可能出錯，請再人工確認。「嚴重錯誤」不一定代表作者引用有誤，仍需對照原文。"
-                       "「無法查核」表示取不到被引文獻的全文或摘要，不代表文獻不存在，也不代表引用錯誤。")
-            for name, definition in CATEGORY_DEFINITIONS:
-                st.markdown(f"**{name}：** {definition}")
-            st.caption("四個類別的名稱與定義是暫定稿，判準與分數門檻尚未定案【組內定】。"
-                       "目前「輕微錯誤」對應模型的 uncertain、「嚴重錯誤」對應 unsupported。")
+        if _method == WEB_JEV:
+            st.caption("方法 A 直接判斷指定文獻是否支持引用內容。篇名相關性只供參考。"
+                       "「資訊不足」表示讀過來源仍難以判斷。「無法查核」表示未取得可核對來源或執行失敗。")
         if _review_pairs:
             st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
-                       "也不計入上面四格（百分比的分母是已執行的筆數；總計是送去比對的 "
+                       "也不計入上面統計（百分比的分母是已執行的筆數；總計是送去比對的 "
                        f"{_total} 筆）。")
         _reasons = unverifiable_reasons(_outcomes)
         if _reasons:
@@ -775,123 +711,9 @@ if _review is not None:
 
     with st.container(border=True):
         st.subheader("引用比對結果")
-        _labels = [f"全部 {_counts.total}"] + [
+        _labels = [f"全部 {len(_rows)}"] + [
             f"{name} {value}" for name, value, _ in _cards[1:]
         ]
         for tab, category in zip(st.tabs(_labels), [None, *_categories]):
             with tab:
                 result_table(filter_rows(_rows, category))
-
-if st.session_state.show_results:
-    st.divider()
-    st.subheader("引用配對結果（舊版貼上輸入）")
-    rows: list[AnalysisRow] = st.session_state.analysis_rows
-    result_issues = st.session_state.result_issues
-    for issue in result_issues:
-        if issue.severity is IssueSeverity.ERROR:
-            st.error(issue.message)
-        else:
-            st.warning(issue.message)
-    if not rows:
-        if not result_issues:
-            st.warning("段落中沒有偵測到可解析的 IEEE 數字引用。")
-    else:
-        shared_claims = summarize_shared_claims(rows)
-        missing_count = sum(
-            row.pair.match_status is ReferenceMatchStatus.MISSING_REFERENCE
-            for row in rows
-        )
-        st.write(f"偵測到 {len(rows)} 個引用配對")
-        if missing_count:
-            st.warning(f"其中 {missing_count} 筆在 ref 清單中找不到對應條目。")
-        result_mode = st.session_state.result_mode
-        if result_mode == "mock":
-            st.warning(
-                "目前方法 A 顯示的是 MOCK 摘要與 Jev 結果，只供串接測試；"
-                "方法 B 顯示離線模擬分類。"
-            )
-        elif result_mode == "missing_key":
-            st.warning("尚未設定 OPENROUTER_API_KEY，目前只顯示引用配對。")
-        elif result_mode == "jev":
-            st.info("方法 A 使用 Jev，方法 B 使用一般 LLM 直接判斷引用句與篇名。")
-        if shared_claims:
-            st.subheader("方法 A 共引子主張涵蓋")
-            for group in shared_claims:
-                st.text(group.original_claim)
-                st.write(
-                    f"摘要支持 {group.supported}/{group.total} 項子主張"
-                    f" · 待查 {group.pending} 項"
-                    f" · 無法查核 {group.unverifiable} 項"
-                )
-            st.caption(
-                "下表每列列出一篇候選文獻對一項子主張的判斷。涵蓋數以摘要支持為準。"
-                "「無法查核」是候選文獻全都拿不到內容，不是比對後不支持；"
-                "原因看各列的「來源狀態」與「摘要查詢紀錄」。"
-            )
-        st.markdown(
-            "**證據層級：** "
-            "<span style='background:#E8F5E9;color:#1B5E20;padding:3px 10px;"
-            "border-radius:12px;font-weight:600'>支持</span> "
-            "<span style='background:#FFF3E0;color:#A65300;padding:3px 10px;"
-            "border-radius:12px;font-weight:600'>不確定</span> "
-            "<span style='background:#FDECEC;color:#B42318;padding:3px 10px;"
-            "border-radius:12px;font-weight:600'>不支持</span> "
-            "<span style='background:#F2F4F7;color:#475467;padding:3px 10px;"
-            "border-radius:12px;font-weight:600'>無法查核</span>",
-            unsafe_allow_html=True,
-        )
-        frame = build_output_dataframe(rows).drop(columns=["方法 A 摘要節錄"], errors="ignore")
-        has_subclaims = frame["查核子主張"].ne("").any()
-        table_columns = frame.columns.tolist()
-        if has_subclaims:
-            table_columns.remove("查核子主張")
-            table_columns.insert(2, "查核子主張")
-        comparison_columns = [
-            "方法 A 證據解讀",
-            "方法 B 支持分數", "方法 B 證據層級", "方法 B 判斷依據", "方法 B 判斷狀態",
-        ]
-        for column in comparison_columns:
-            table_columns.remove(column)
-        comparison_start = table_columns.index("方法 A 證據層級") + 1
-        table_columns[comparison_start:comparison_start] = comparison_columns
-        st.dataframe(
-            style_output_dataframe(frame),
-            hide_index=True,
-            width="stretch",
-            column_order=table_columns,
-            column_config={
-                "引用陳述": st.column_config.TextColumn(width="large"),
-                "查核子主張": st.column_config.TextColumn(width="medium") if has_subclaims else None,
-                "共引群組": None,
-                "共引摘要涵蓋": None,
-                "共引待查數": None,
-                "被引文獻": st.column_config.TextColumn(width="large"),
-                "摘要查詢紀錄": st.column_config.TextColumn(width="medium"),
-                "摘要來源網址": st.column_config.LinkColumn(),
-                "摘要 HTTP 請求紀錄": None,
-                "方法 A 支持分數": st.column_config.NumberColumn(format="plain"),
-                "方法 B 支持分數": st.column_config.NumberColumn(format="plain"),
-                "方法 A 查核紀錄": None,
-                "方法 A 證據解讀": st.column_config.TextColumn(width="medium"),
-                "方法 B 判斷狀態": st.column_config.TextColumn(width="medium"),
-                "方法 B 查核紀錄": None,
-            },
-        )
-        st.caption(
-            "支持 ≥ 0.70 · 不確定 ≥ 0.40 且 < 0.70 · 不支持 < 0.40。"
-            "方法 A 篇名不相關時直接列為不支持。"
-            "方法 A 使用完整全文或完整摘要。兩者都無法使用時，顯示無法查核。"
-            "拿不到的原因看「來源狀態」，細節在「錯誤狀態」或「摘要查詢紀錄」。"
-            "低分可能來自證據不足，判斷範圍見「方法 A 證據解讀」。"
-        )
-        st.download_button(
-            "匯出 CSV",
-            data=dataframe_to_csv_bytes(frame),
-            file_name="citation_pairing_results.csv",
-            mime="text/csv",
-            type="primary",
-            help="下載 A、B 的逐筆結果與查核紀錄。",
-        )
-
-
-

@@ -20,7 +20,7 @@ from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
 from src.stage_two_inputs import CitationCase, InputCase, _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
 from src.schemas import ReferenceMatchStatus
-from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels
+from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels, WEB_JEV
 from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_results, make_manifest
 
 
@@ -32,19 +32,22 @@ class UploadEvidenceProvider(LegacyEvidenceProvider):
         self.upload = upload
 
     def _fetch_fulltext(self, meta, case, reference):
-        if self.upload is None or self.upload[0] != case.ref_id:
+        if isinstance(self.upload, dict):
+            file = self.upload.get(case.ref_id)
+        else:
+            file = self.upload[1] if self.upload and self.upload[0] == case.ref_id else None
+        if file is None:
             return super()._fetch_fulltext(meta, case, reference)
-        _, file = self.upload
         try:
             uploaded = file.fetch_with(self.resolver.fulltext)
             if uploaded.ok and _matches_front_matter(uploaded.markdown, reference):
-                return uploaded
+                return replace(uploaded, note=f"手動上傳：{file.name}")
             reason = "篇名或識別碼無法核對" if uploaded.ok else uploaded.note or uploaded.status.value
         except (ValueError, OSError, RuntimeError) as error:
             reason = type(error).__name__
         automatic = super()._fetch_fulltext(meta, case, reference)
         return replace(automatic, note="；".join(filter(None, (
-            f"手動檔 {file.name} 未採用（{reason}），改用自動取證", automatic.note,
+            f"手動上傳（{file.name}）未採用：{reason}，改用自動取證", automatic.note,
         ))))
 
 
@@ -85,6 +88,9 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
         raise ValueError("查核筆數必須至少為 1。")
     # Preserve review rows as explicit non-call statuses.
     items = _from_batch(bundle)
+    if WEB_JEV in variants:
+        originals = {p["pair_id"]: p["claim_text"] for p in bundle["ready_pairs"]}
+        items = [replace(item, original_claim=originals.get(item.case.pair_id, "")) for item in items]
     if not items:
         raise ValueError("沒有可顯示的引用配對。")
     ready = [item for item in items if item.case.match_status == "matched"][:limit]
@@ -99,7 +105,9 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
                      retry_errors=False, progress=None, request_cap=None, fulltext_cache=True,
                      workers=1, direct_cache=None, retry_direct_errors=None):
     manual = []
-    if upload:
+    if isinstance(upload, dict):
+        manual = [(key, f.name, sha256(f.data).hexdigest()) for key, f in sorted(upload.items())]
+    elif upload:
         ref_id, file = upload
         manual = [ref_id, file.name, sha256(file.data).hexdigest()]
     manifest = make_manifest(selected, tuple(variants), seed=0, documents=None, per_document=limit,
@@ -179,7 +187,7 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
         return json.loads((output / "results.json").read_text("utf-8")), (output / "results.csv").read_bytes()
 
 
-def run_pasted_direct(pairs, output_root, config, *, simulated, direct_cache=None, retry_errors=False):
+def pasted_items(pairs):
     document = fingerprint([(p.pair_id, p.claim_text, p.ref_raw, p.match_status.value) for p in pairs])
     items = [
         InputCase(CitationCase(
@@ -190,6 +198,22 @@ def run_pasted_direct(pairs, output_root, config, *, simulated, direct_cache=Non
         ))
         for p in pairs
     ]
+    return items
+
+
+def run_pasted_review_items(pairs, output_root, config, *, simulated, uploads, direct_cache, retry_direct_errors):
+    items = [replace(item, original_claim=p.original_claim_text or p.claim_text)
+             for item, p in zip(pasted_items(pairs), pairs)]
+    files = {item.case.ref_id: uploads[p.ref_number] for item, p in zip(items, pairs)
+             if p.ref_number in uploads}
+    result, _ = run_review_items(items, (WEB_JEV, "llm-direct"), len(items), output_root, config,
+                                 simulated=simulated, upload=files, direct_cache=direct_cache,
+                                 retry_direct_errors=retry_direct_errors)
+    return result
+
+
+def run_pasted_direct(pairs, output_root, config, *, simulated, direct_cache=None, retry_errors=False):
+    items = pasted_items(pairs)
     if not items:
         return {}
     result, _ = run_review_items(items, ("llm-direct",), len(items), output_root, config,
@@ -227,6 +251,9 @@ def checked_replay(raw, bundle):
             continue
         variant = row.get("variant")
         match = expected[key]
+        if variant == WEB_JEV:
+            originals = {p["pair_id"]: p["claim_text"] for p in bundle["ready_pairs"]}
+            match = replace(match, claim_text=originals.get(match.pair_id, match.claim_text))
         if any(case.get(field) != getattr(match, field) for field in ("claim_text", "ref_id", "ref_raw")):
             raise ValueError("結果的原始引用句或書目與上傳論文不符。")
         if (key, variant) in seen:

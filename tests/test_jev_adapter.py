@@ -81,6 +81,8 @@ class DecisionsStub:
         elif question_id == "evidence_excerpt":
             assert question["type"] == "choice"
             assert set(question["criteria"]) == set(payload["state"]) - {"claim"} | {"none"}
+        elif question["type"] == "choice":
+            assert set(question["criteria"]) == {"T", "F", "U"}
         else:
             assert question["type"] == "noul"
             assert "`claim`" in question["instructions"]
@@ -451,23 +453,20 @@ def test_missing_key_preserves_pairing_and_uses_no_network(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("choice", "provider", "source_status", "basis", "band", "sequence"),
-    [
-        ("related", "semantic_scholar", "拿到摘要", "摘要", "不確定",
-         ["semantic_scholar", "title_relevance", "citation_support"]),
-        ("uncertain", "openalex", "拿到摘要", "摘要", "不確定",
-         ["semantic_scholar", "openalex", "title_relevance", "citation_support"]),
-        ("uncertain", "", "查不到", "無可用證據", "無法查核",
-         ["semantic_scholar", "openalex", "title_relevance"]),
-        ("unrelated", "", "查不到", "篇名", "不支持",
-         ["semantic_scholar", "openalex", "title_relevance"]),
-    ],
+    ("choice", "provider"),
+    [("related", "semantic_scholar"), ("uncertain", "openalex"), ("uncertain", ""),
+     ("unrelated", ""), ("unrelated", "semantic_scholar")],
 )
 def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
-    monkeypatch, choice, provider, source_status, basis, band, sequence,
+    monkeypatch, choice, provider, tmp_path,
 ):
-    stub = DecisionsStub(monkeypatch, title_answer(choice), {"type": "noul", "noul": 0.40},
-                        {"type": "choice", "choice": "excerpt_1"})
+    from src.stage_two_inputs import PreparedReference
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("src.stage_two_evidence.LegacyEvidenceProvider.prepare",
+                        lambda *_: PreparedReference(TITLE.title, identity_status="verified", version="fixture"))
+    stub = DecisionsStub(monkeypatch, title_answer(choice),
+                         {"type": "choice", "choice": "U", "confidence": 0.2,
+                          "probabilities": {"T": 0.3, "F": 0.2, "U": 0.5}})
     scholar_abstract = "Semantic Scholar delivered the abstract."
     openalex_abstract = "OpenAlex delivered the abstract."
 
@@ -488,7 +487,9 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
 
     lookup_client = Mock()
     lookup_client.get.side_effect = lookup
-    monkeypatch.setattr("src.reference_lookup.RequestsClient", lambda **kwargs: lookup_client)
+    lookup_client.attempts = []
+    lookup_client.wait_seconds = lookup_client.retry_attempts = 0
+    monkeypatch.setattr("src.stage_two_web.RequestsClient", lambda **kwargs: lookup_client)
     from src.fulltext_sources import FullTextResult, FullTextStatus
     monkeypatch.setattr("src.fulltext_sources.FullTextFetcher.fetch",
                         lambda *_: FullTextResult(FullTextStatus.NO_OPEN_ACCESS))
@@ -497,6 +498,8 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     b_requests = []
 
     def open_method_b(request, *, timeout):
+        if request.full_url == DECISIONS_URL:
+            return stub.open(request, timeout=timeout)
         messages = json.loads(request.data)["messages"]
         given = json.loads(messages[1]["content"])
         assert given == {"claim": PAIR.claim_text, "title": TITLE.title}
@@ -516,38 +519,28 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     app.toggle[0].set_value(False)
     app.button[1].click().run()
     assert not app.exception
+    sequence = ["title_relevance", "semantic_scholar"]
+    if provider != "semantic_scholar":
+        sequence.append("openalex")
+    if provider:
+        sequence.append("citation_support")
     assert stub.events == sequence
-    [record] = app.dataframe[0].value.to_dict("records")
-    [row] = app.session_state["analysis_rows"]
-    # 不給分數有兩種：Q1 判篇名不相關就停（不支持），以及查不到內容證據（無法查核）。
-    # 兩者的 band 不同，不可以只看分數是不是 None 就當成同一件事。
-    assert row.method_a.support_score == (None if band in ("不支持", "無法查核") else 0.40)
-    assert row.reference.abstract_source == provider
-    assert record["方法 A 證據層級"] == band
-    assert record["方法 A 判斷依據"] == basis
-    assert record["來源狀態"] == source_status
-    assert record["方法 A 摘要來源"] == {
-        "semantic_scholar": "Semantic Scholar",
-        "openalex": "OpenAlex",
-        "": "",
-    }[provider]
-    # 無法查核那一筆根本沒送 Q2，stub.states 只有篇名那一次，不能照舊索引 [1]
-    if "citation_support" in sequence:
-        expected_evidence = {
-            "semantic_scholar": scholar_abstract,
-            "openalex": openalex_abstract,
-            "": TITLE.title,
-        }
-        assert stub.states[1]["evidence"] == expected_evidence[provider]
-        assert "方法 A 摘要節錄" not in record
+    row, direct = app.session_state["pasted_review"]["results"]
+    assert row["q1"]["choice"] == choice
+    if provider:
+        expected = scholar_abstract if provider == "semantic_scholar" else openalex_abstract
+        assert row["evidence"]["source"] == provider
+        assert stub.states[1]["evidence"] == expected
         assert stub.states[1]["reference_number"] == PAIR.ref_number
-        sent_title = stub.states[1].get("verified_source_title")
-        audit = json.loads(record["方法 A 查核紀錄"])
-        assert sent_title == (TITLE.title if provider else None)
-        assert audit.get("verified_source_title") == sent_title
-    assert record["方法 B 支持分數"] == 0.10
-    assert record["方法 B 證據層級"] == "不支持"
-    assert record["方法 B 判斷狀態"] == "完成"
+        assert stub.states[1]["verified_source_title"] == TITLE.title
+        assert row["model_result"]["native_label"] == "U"
+        assert any(tab.label == "資訊不足 1" for tab in app.tabs)
+    else:
+        assert row["status"] == "unverifiable"
+        assert row["model_result"] is None
+    assert direct["model_result"]["score"] == 0.10
+    assert direct["label"] == "unsupported"
+    assert direct["status"] == "completed"
     assert len(b_requests) == 1
     assert len(app.get("download_button")) == 1
 

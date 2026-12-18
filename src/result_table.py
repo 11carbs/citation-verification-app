@@ -87,10 +87,22 @@ def build_result_rows(results: list[dict], variant: str,
             "被引文獻": case.get("ref_raw", ""),
             "被引文獻篇名": reference.get("title") or case.get("title") or "",
             "連結": _reference_link(case, reference),
-            "來源文字": evidence_sent(row),
+            "來源文字": evidence_sent(row) if variant != "jev-tfu" or model.get("input") else "",
             "pair_id": pair_id,
             "ref_id": case.get("ref_id", ""),
             "status": outcome.status,
+            **({
+                "JEV 分類": outcome.label,
+                "手動上傳紀錄": next((part for part in ((row.get("evidence") or {}).get("note") or "").split("；")
+                                   if part.startswith("手動上傳")), ""),
+                "來源查詢紀錄": (row.get("evidence") or {}).get("note", ""),
+                "篇名相關性": {"related": "相關", "uncertain": "不確定", "unrelated": "不相關"}.get(
+                    (row.get("q1") or {}).get("choice"), ""),
+                "來源網址": (row.get("evidence") or {}).get("url", ""),
+                "信心值": model.get("confidence"),
+                **{f"{k} 機率": (model.get("probabilities") or {}).get(k) for k in "TFU"},
+                "請求識別碼": api.get("request_id", ""),
+            } if variant == "jev-tfu" else {}),
             **({
                 "模型分類": outcome.label, "錯誤詳情": row.get("error") or "",
                 "實際送出篇名": (model.get("input") or {}).get("title", ""),
@@ -114,6 +126,8 @@ def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     buffer = io.StringIO()
     extra = tuple(dict.fromkeys(key for row in rows for key in row if key not in COLUMNS and key != "來源證據"))
     columns = COLUMNS + extra
+    if "JEV 分類" in extra:
+        columns = tuple(key for key in columns if key != "分數")
     writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     for row in rows:

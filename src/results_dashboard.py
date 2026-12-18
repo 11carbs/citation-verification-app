@@ -333,6 +333,29 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
         model = row.get("model_result") or {}
         score = model.get("score")
         scheme = model.get("classification_scheme") or ""
+        if variant == "jev-tfu":
+            labels = {"T": "支持", "F": "不支持", "U": "資訊不足"}
+            native = model.get("native_label")
+            evidence = row.get("evidence") or {}
+            if (status == "completed" and basis in _EVIDENCE and scheme == "choice_tfu"
+                    and native in labels and (simulated or evidence.get("identity_status") == "linked_to_checked_reference")):
+                outcomes[pair_id] = PairOutcome(pair_id, labels[native], native, None, scheme, basis, "", status)
+            else:
+                reason = _STATUS_REASONS.get(status, REASON_IDENTITY_UNVERIFIED)
+                if status in {"snapshot_unverified", "source_input_limit"}:
+                    reason = row.get("error") or reason
+                if status == "unverifiable" and not simulated:
+                    if evidence.get("fulltext_status") == "source_version_unverified":
+                        reason = "全文版本未核實，亦無可用的出版摘要"
+                    elif evidence.get("abstract_status") == "lookup_failed":
+                        reason = "未取得全文，摘要查詢失敗"
+                    elif evidence.get("abstract_status") == "no_abstract":
+                        reason = "未取得全文，書目資料庫沒有可用摘要"
+                if status == "api_error":
+                    stage = "內容判斷" if (row.get("q1") or {}).get("status") == "completed" else "篇名判斷"
+                    reason = stage + "失敗：" + (row.get("error") or "模型回應異常")
+                outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, reason=reason, status=status)
+            continue
         if variant == "llm-direct":
             labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持"}
             if status == "completed" and basis == EvidenceBasis.TITLE.value and label in labels:
@@ -380,7 +403,7 @@ def count_categories(outcomes: dict[str, PairOutcome], total_pairs: int) -> Cate
     for outcome in outcomes.values():
         tally[outcome.category] = tally.get(outcome.category, 0) + 1
     return CategoryCounts(total_pairs, tally[SUPPORTED] + tally.get("支持", 0),
-                          tally[MINOR] + tally.get("不確定", 0), tally[MAJOR] + tally.get("不支持", 0),
+                          tally[MINOR] + tally.get("不確定", 0) + tally.get("資訊不足", 0), tally[MAJOR] + tally.get("不支持", 0),
                           tally[UNVERIFIABLE], max(0, total_pairs - len(outcomes)))
 
 
