@@ -77,3 +77,63 @@ def test_invalid_chat_never_becomes_a_label(content):
     payload = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
     result = StageTwoModels(lambda *args: ApiResponse(payload, {})).llm("sentence", "title")
     assert result["status"] == "api_error" and "native_label" not in result
+
+
+@pytest.mark.parametrize(("author", "year", "expected"), [
+    ("Lin", "2019", "Lin, 2019"),
+    ("Lin", "2020b", "Lin, 2020b"),
+    ("Chen", "2024", "Chen et al., 2024"),
+    ("Chen", "2023", None),
+    ("Other", "2024", None),
+])
+def test_one_target_per_group_member(author, year, expected):
+    from src.whole_paper import citation_target
+    marker = "(Lin, 2019, 2020b; Chen et al., 2024)"
+    case = CitationCase("doc", "pair", "ref_a_034", "group", "group",
+                        "Finding " + marker, marker, "raw", authors=(author,), year=year)
+    assert citation_target(case) == expected
+
+
+def test_only_b_gets_title_examples():
+    from scripts.tfu_experiment import EXAMPLES, TITLE_EXAMPLES
+    assert TITLE_EXAMPLES.count("Title:") == 4
+    assert "abstract" not in TITLE_EXAMPLES.lower()
+    assert TITLE_EXAMPLES in prompt("B", "v11") and EXAMPLES not in prompt("B", "v11")
+    assert EXAMPLES in prompt("C", "v11") and EXAMPLES in prompt("A", "v11")["instructions"]
+
+
+def test_author_year_binding_migrates_only_after_verification():
+    from scripts.tfu_experiment import frozen
+    row = record()
+    marker = "(Lin, 2019; Chen et al., 2024)"
+    row["case"].update(ref_id="ref_a_003", claim_text="Finding " + marker,
+                       citation_marker=marker, authors=("Chen",), year="2024")
+    model = row["model_result"]
+    model["prompt_version"] = WEB_JEV
+    model["input"].update(claim=row["case"]["claim_text"], reference_number="ref_a_003")
+    row["evidence_id"] = fingerprint([model["input"], snapshot_binding(
+        CitationCase(**row["case"]), PreparedReference(**row["reference"]), EvidenceSnapshot(**row["evidence"]))])
+    assert frozen(row)["reference_number"] == "Chen et al., 2024"
+    assert model["input"]["reference_number"] == "ref_a_003"
+    model["input"]["reference_number"] = "Lin, 2019"
+    with pytest.raises(ValueError):
+        frozen(row)
+
+
+def test_numeric_range_and_ambiguous_targets():
+    from src.whole_paper import citation_target
+    case = CitationCase("doc", "pair", "ref_n_2", "g", "g", "Q [1]–[3]", "[1]–[3]", "raw")
+    assert citation_target(case) == 2
+    from dataclasses import replace
+    assert citation_target(replace(case, ref_id="ref_n_5")) is None
+    assert citation_target(replace(case, match_status="ambiguous")) is None
+    assert citation_target(replace(case, claim_text="Q [2]")) is None
+
+
+@pytest.mark.parametrize("method", ["A", "B", "C"])
+def test_error_is_not_false_or_uncertain(method):
+    def failure(url, body):
+        return ApiResponse({}, {}, "OpenRouter HTTP 503")
+    result = compare(record(), StageTwoModels(failure), [method], ["v3"])[0]
+    assert result["result"] == "無法查核" and result["classification"] == ""
+    assert "503" in result["error"]

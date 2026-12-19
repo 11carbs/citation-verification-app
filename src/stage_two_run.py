@@ -18,6 +18,7 @@ import time
 
 from src.direct_requests import DirectRequests
 from src.complete_source import COMPLETE_SOURCE, reference_number
+from src.whole_paper import citation_target
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.stage_two_evidence import LegacyEvidenceProvider, _identifier_conflicts
 from src.schemas import EvidenceBasis
@@ -288,7 +289,10 @@ class StageTwoRunner:
             self._record(item, variant, reference, status="input_limit", error="引用句或篇名超過字數上限")
             return
         requests = self.checkpoint.direct_requests
-        number = reference_number(case.ref_id)
+        number = citation_target(case)
+        if number is None:
+            self._record(item, variant, reference, status="review_required", error="無法唯一核對指定引用標記")
+            return
         state = {"claim": case.claim_text, "title": title, "reference_number": number}
         key = fingerprint([case.key, case.ref_id, self.checkpoint.simulated, self.models.direct_request_body(state)])
         owned, previous = requests.reserve(key, retry_errors=retry)
@@ -468,7 +472,12 @@ class StageTwoRunner:
                 continue
             claim = item.original_claim if variant == WEB_JEV and item.original_claim else case.claim_text
             args = (variant, claim, reference.title)
-            number = reference_number(case.ref_id)
+            number = (citation_target(replace(case, claim_text=claim)) if variant == WEB_JEV
+                      else reference_number(case.ref_id))
+            if number is None:
+                self._record(item, variant, reference, q1=q1, evidence=actual,
+                             status="review_required", error="無法唯一核對指定引用標記")
+                continue
             rejected = (self.checkpoint.read(case.key, f"fulltext-limit:{variant}") or {}).get("model_result")
             result = rejected or self._call(self.models.q2, *args, actual.basis, actual.text, number)
             if result["status"] == "input_limit" and actual.basis == EvidenceBasis.FULL_TEXT:
@@ -654,7 +663,7 @@ _CSV_COLUMNS = (
     "model", "prompt_version", "request_id", "raw_response", "elapsed_seconds", "usage", "cost_usd", "cost_basis",
     "identity_state", "source_identity", "reference_version", "title_source",
     "snapshot_identity_status", "snapshot_acquisition", "error",
-    "requested_model", "returned_model", "reused", "title_sent", "model_input",
+    "requested_model", "returned_model", "reused", "title_sent", "model_input", "citation_target",
 )
 
 
@@ -668,6 +677,7 @@ def _csv_row(record: dict) -> dict:
     for name in ("title", "doi", "url", "identity_status", "identity_state", "source_identity", "title_source"):
         output[name] = reference.get(name)
     output["model_input"] = result.get("input")
+    output["citation_target"] = (result.get("input") or {}).get("reference_number")
     output.update(reference_version=reference.get("version"), snapshot_identity_status=evidence.get("identity_status"),
                   snapshot_acquisition=evidence.get("acquisition"))
     for name in ("basis", "fulltext_status", "abstract_status", "retrieval_status"):

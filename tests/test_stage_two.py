@@ -99,7 +99,7 @@ def test_all_variants_use_one_q1_and_one_frozen_evidence_and_b_receives_only_tit
     ]["criteria"]
     call = transport.calls[0]
     assert json.loads(call["messages"][1]["content"]) == {
-        "claim": CASE.claim_text, "title": REFERENCE.title, "reference_number": CASE.ref_id}
+        "claim": CASE.claim_text, "title": REFERENCE.title, "reference_number": 1}
     assert call["plugins"] == [{"id": "web", "enabled": False}]
     assert "tools" not in call
     runner.run_case(inputs[0], VARIANTS)

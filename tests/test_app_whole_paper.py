@@ -403,7 +403,7 @@ def test_both_methods_receive_original_sentence_and_target(tmp_path, monkeypatch
         assert row["case"]["claim_text"] == original
         if row["variant"] == "llm-direct":
             assert row["model_result"]["input"]["claim"] == original
-            assert row["model_result"]["input"]["reference_number"] == row["case"]["ref_id"]
+            assert row["model_result"]["input"]["reference_number"] == row["case"]["citation_marker"].strip("()")
 
 
 def test_the_original_sentence_is_shown_for_both_methods(tmp_path, monkeypatch):

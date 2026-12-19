@@ -77,6 +77,7 @@ def build_result_rows(results: list[dict], variant: str,
         rows.append({
             "判斷結果": outcome.category,
             "方法": variant,
+            "指定引用": (model.get("input") or {}).get("reference_number", ""),
             "Prompt 版本": model.get("prompt_version", ""),
             "模型": api.get("model", ""),
             "實際輸入": json.dumps(model["input"], ensure_ascii=False) if model.get("input") else "",

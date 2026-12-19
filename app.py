@@ -373,6 +373,8 @@ def result_table(rows) -> None:
             detail = f'原因：{escape(row["原因"])}'
         elif row["依據"]:
             detail += f'<br>依據：{escape(row["依據"])}'
+        if row.get("指定引用"):
+            detail += "<br>指定引用：" + escape(str(row["指定引用"]))
         if row.get("Prompt 版本"):
             detail += "<br>" + escape(str(row.get("模型") or "")) + "<br>" + escape(row["Prompt 版本"])
         if row.get("手動上傳紀錄"):

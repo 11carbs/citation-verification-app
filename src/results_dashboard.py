@@ -342,7 +342,7 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
                 outcomes[pair_id] = PairOutcome(pair_id, labels[native], native, None, scheme, basis, "", status)
             else:
                 reason = _STATUS_REASONS.get(status, REASON_IDENTITY_UNVERIFIED)
-                if status in {"snapshot_unverified", "source_input_limit"}:
+                if status in {"snapshot_unverified", "source_input_limit", "review_required"}:
                     reason = row.get("error") or reason
                 if status == "unverifiable" and not simulated:
                     if evidence.get("fulltext_status") == "source_version_unverified":
@@ -378,6 +378,8 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
             else:
                 reason = (_STATUS_REASONS.get(status, REASON_UNKNOWN) if status != "completed"
                           else "直接判斷的分類或輸入依據不符")
+                if status == "review_required" and row.get("error"):
+                    reason = row["error"]
                 outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, "", None, scheme, basis, reason, status)
             continue
         if status == "completed" and basis in _EVIDENCE and label in _LABELS:

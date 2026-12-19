@@ -307,6 +307,7 @@ def review_controls(bundle, paper_outcome):
         ref, evidence, result = (row.get(field) or {} for field in ("reference", "evidence", "model_result"))
         rows.append({
             "配對": case["pair_id"], "原始引用句": originals.get(case["pair_id"], case["claim_text"]), "判斷用引用句": case["claim_text"], "對應參考文獻": case["ref_raw"],
+            "指定引用": (result.get("input") or {}).get("reference_number"),
             "篇名": ref.get("title"), "身分狀態": identity_labels.get(ref.get("identity_state"), ""), "方法": row["variant"],
             "分類": decision_labels.get(result.get("native_label") or row.get("label"), ""),
             "共同比較分類": ("資訊不足" if result.get("classification_scheme") in {"choice_tfu", "direct_tfu"} and row.get("label") == "uncertain"

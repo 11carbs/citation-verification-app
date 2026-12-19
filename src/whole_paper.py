@@ -60,6 +60,7 @@ class _Mention:
     first_initials: str = ""
     year: str = ""
     author_form: str = ""
+    author_marker: str = ""
     unparsed: bool = False
     uncertain_numeric: bool = False
 
@@ -901,7 +902,11 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
         first = re.sub(rf"^(?:{_INITIAL}\s*)+", "", first)
         year_parts = re.split(r"\s*[,，]\s*", parsed["years"])
         for year in year_parts:
+            byline = parsed["authors"] + (parsed.groupdict().get("etal") or "")
+            target = (marker if len(year_parts) == 1 and parsed.re is _NARRATIVE
+                      else f"{byline}, {year.strip()}")
             add(_Mention(marker, start=start, first_author=first, coauthors=tuple(others),
+                         author_marker=target,
                          first_initials=initials, year=re.sub(r"\s+", "", year),
                          author_form="organization" if organization else
                          "et_al" if parsed["etal"] else
@@ -990,6 +995,24 @@ def _candidates(mention: _Mention, refs: tuple[ReferenceCandidate, ...]) -> list
         if len(exact) == 1:
             return exact
     return matches
+
+
+def citation_target(case) -> int | str | None:
+    """Resolve only the already matched in-text marker, never a bibliography ordinal."""
+    marker = case.citation_marker.strip()
+    if case.match_status != "matched" or not marker or marker not in case.claim_text:
+        return None
+    mentions, _, _ = _mentions(marker, repair_pdf_numeric_gap=True)
+    numbers = {m.number for m in mentions if m.number is not None}
+    if numbers:
+        numbered = re.fullmatch(r"(?:ref_(?:n_)?)?(\d+)", case.ref_id)
+        if numbered:
+            number = int(numbered[1])
+            return number if number in numbers else None
+        return next(iter(numbers)) if len(numbers) == 1 else None
+    reference = ReferenceCandidate(case.ref_id, case.ref_raw, authors=tuple(case.authors), year=case.year)
+    targets = {m.author_marker for m in mentions if m.author_marker and _candidates(m, (reference,))}
+    return next(iter(targets)) if len(targets) == 1 else None
 
 
 def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
