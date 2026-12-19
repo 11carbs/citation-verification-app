@@ -28,10 +28,11 @@ APA／Harvard 括號年份（佔 32%）能抽到 34%，Vancouver 那種「年份
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from src.reference_lookup import CROSSREF_BASE, HttpClient, title_similarity
+from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_title, title_similarity
 from src.reference_metadata import ReferenceMetadata
 
 
@@ -216,7 +217,7 @@ def match_reference(
     status_code, payload, error = http.get(
         CROSSREF_BASE,
         {"query.bibliographic": query, "rows": 1,
-         "select": "DOI,title,author,issued,score,type"},
+         "select": "DOI,title,subtitle,author,issued,score,type"},
     )
     if error or status_code != 200 or not isinstance(payload, dict):
         # 查詢失敗跟「查無此文獻」是兩件事，不可以混：前者重跑可能有結果
@@ -230,8 +231,7 @@ def match_reference(
     if not item:
         return MatchDecision(status=MatchStatus.NO_CANDIDATE, note="Crossref 沒有回傳候選")
 
-    titles = item.get("title")
-    candidate_title = str(titles[0]) if isinstance(titles, list) and titles else ""
+    candidate_title = crossref_title(item)
     score = float(item.get("score") or 0.0)
     doi = str(item.get("doi") or item.get("DOI") or "").lower()
     base = MatchDecision(candidate_title=candidate_title, score=score, doi=doi)
@@ -239,7 +239,10 @@ def match_reference(
     # 型別先篩，再看分數：審稿回覆這類附屬紀錄的作者、年份、篇名都跟正篇一樣，
     # 分數還可能是全場最高，分數與作者核對都擋不住它
     record_type = str(item.get("type") or "").casefold()
-    if record_type in REJECTED_CROSSREF_TYPES:
+    manuscript = re.search(r"\b(?:manuscript submitted for publication|unpublished manuscript)\b", raw_reference, re.I)
+    if (record_type in REJECTED_CROSSREF_TYPES
+            or (meta.venue and record_type and record_type != "journal-article")
+            or (manuscript and record_type in {"journal-article", "book", "proceedings-article"})):
         return replace(
             base, status=MatchStatus.WRONG_TYPE, doi="",
             note=f"候選的 Crossref 型別是 {record_type}，不是論文本體",
@@ -273,7 +276,10 @@ def match_reference(
             note="抽不到第一作者，沒有獨立證據可以核對這個候選",
         )
     found = _candidate_surnames(item)
-    if not any(name in found for name in surnames):
+    organization = meta.first_author.strip(" .").casefold()
+    group_match = any(isinstance(a, dict) and str(a.get("name", "")).strip(" .").casefold() == organization
+                      for a in item.get("author") or ())
+    if not group_match and not any(name in found for name in surnames):
         return replace(
             base, status=MatchStatus.AUTHOR_MISMATCH,
             note=f"第一作者「{meta.first_author}」不在候選的作者清單裡",

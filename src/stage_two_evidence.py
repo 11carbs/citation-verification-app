@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 from typing import Protocol
 from urllib.parse import quote
@@ -21,7 +22,7 @@ from src.abstract_sources import doi_value
 from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
-from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, title_similarity
+from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_title, normalize_title, title_similarity
 from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
@@ -38,6 +39,13 @@ MAX_FULLTEXT_CHARS = 8_000_000
 class StageTwoFullTextCache(FullTextCache):
     """Write successful full text atomically under the bridge's qualified key."""
 
+    # On Windows, reads can briefly fail while another thread replaces the file.
+    _lock = threading.Lock()
+
+    def get(self, key: str) -> FullTextResult | None:
+        with self._lock:
+            return super().get(key)
+
     def put(self, key: str, result: FullTextResult) -> None:
         if not result.ok or len(result.markdown) > MAX_FULLTEXT_CHARS:
             return
@@ -49,7 +57,8 @@ class StageTwoFullTextCache(FullTextCache):
                 json.dump({"schema": CACHE_SCHEMA_VERSION, "status": result.status.value, "markdown": result.markdown,
                            "source": result.source, "url": result.url, "converter": result.converter,
                            "note": result.note, "resolved_url": result.resolved_url}, handle, ensure_ascii=False)
-            os.replace(temp, self._path(key))
+            with self._lock:
+                os.replace(temp, self._path(key))
         except OSError:
             pass
         finally:
@@ -99,6 +108,68 @@ def _identifier_conflicts(expected: ReferenceMetadata, candidate: ReferenceMetad
     )
 
 
+def _record_conflict(meta, record):
+    """Check independent APA journal anchors in addition to DOI and title."""
+    if not meta.venue:
+        return ""
+    if record.get("type") and record["type"] != "journal-article":
+        return "出版類型不符"
+    years = {parts[0][0] for key in ("issued", "published-print", "published-online")
+             if (parts := (record.get(key) or {}).get("date-parts")) and parts[0]}
+    if years and meta.publication_year not in years:
+        return "出版年份不符"
+    authors = record.get("author") or []
+    if authors and meta.first_author:
+        author = authors[0]
+        surname = author.get("family") or author.get("name")
+        if surname and normalize_title(surname) != normalize_title(meta.first_author):
+            return "第一作者不符"
+    venues = (record.get("container-title") or []) + (record.get("short-container-title") or [])
+    if venues and max(title_similarity(meta.venue, v) for v in venues) < TITLE_MATCH:
+        return "出版來源不符"
+    return ""
+
+
+def _omitted_subtitle(raw, meta, record):
+    """Allow a missing subtitle only with matching independent publication details."""
+    if not (meta.venue and meta.first_author and meta.publication_year and record.get("author")
+            and record.get("container-title") and record.get("issued") and record.get("subtitle")):
+        return False
+    if normalize_title(meta.title) != normalize_title(record["title"][0]):
+        return False
+    volume, pages = record.get("volume"), record.get("page")
+    if not volume or not pages:
+        return False
+    compact = re.sub(r"[\s–—]+", lambda m: "-" if m[0].strip() else "", raw)
+    return bool(re.search(r"," + re.escape(str(volume)) + r"(?:\([^)]+\))?,"
+                          + re.escape(str(pages)) + r"(?=[.,;]|$)", compact))
+
+
+def _document_problem(meta, raw, full):
+    from src.fulltext_sources import blocked_page
+
+    front = full.markdown[:6000]
+    if blocked_page(front):
+        return "驗證頁或錯誤頁"
+    thesis = r"\b(?:a (?:thesis|dissertation) submitted|requirements for the degree|master.s thesis|doctoral dissertation)\b"
+    if re.search(thesis, front[:2200], re.I) and not re.search(r"thesis|dissertation|學位論文", raw, re.I):
+        return "取得學位論文，與指定版本不符"
+    if meta.doi and re.search(r"(?im)^(?:#+\s*)?(?:preprint\b|author.s accepted manuscript|accepted manuscript|bioRxiv preprint|medRxiv preprint)", front[:1200]) and not re.search("preprint|arxiv", raw, re.I):
+        return "非指定正式出版版本"
+    declared = re.search(r"(?im)^\s*(?:doi\s*:\s*|https?://(?:dx\.)?doi\.org/)(10\.\d{4,9}/\S+)", front[:1600])
+    if meta.doi and declared and doi_value(declared[1].rstrip(".,;")) != doi_value(meta.doi):
+        return "來源首頁 DOI 不符"
+    if full.source in {"oa_pdf", "oa_html", "bib_url_pdf", "bib_url_html"} and meta.title and meta.first_author:
+        # Do not trust a repository link solely because an index listed it under a DOI.
+        folded = normalize_title(front)
+        if normalize_title(meta.title).replace(" ", "") not in folded.replace(" ", ""):
+            return "來源首頁未能核對完整篇名"
+        author = normalize_title(meta.first_author).split()
+        if not author or not re.search(r"\b" + re.escape(author[-1]) + r"\d*\b", folded):
+            return "來源首頁未能核對作者"
+    return ""
+
+
 class LegacyEvidenceProvider:
     """Use existing services while keeping source IDs and Q1 separate from downloads."""
 
@@ -131,7 +202,7 @@ class LegacyEvidenceProvider:
         )
         raw_key = " ".join(re.sub(r"^\s*\[\d+\]\s*", "", case.ref_raw).split())
         cache_key = (meta.doi or meta.arxiv_id or raw_key, meta.title, meta.first_author,
-                     meta.publication_year, meta.url)
+                     meta.publication_year, meta.url, meta.venue, raw_key)
         cached = self._references.get(cache_key)
         if cached is not None:
             return replace(cached, requests=(), cache_hit=True, timing={})
@@ -167,13 +238,14 @@ class LegacyEvidenceProvider:
             if code == 200 and isinstance(record, dict):
                 if doi_value(record.get("DOI")) != meta.doi or str(record.get("type", "")).casefold() in REJECTED_CROSSREF_TYPES:
                     return replace(reference, identity_status="identifier_conflict", note="DOI 或文獻類型核對失敗")
-                titles = record.get("title")
-                if isinstance(titles, list) and titles and isinstance(titles[0], str) and titles[0].strip():
-                    official = titles[0].strip()
-                    if meta.title and title_similarity(meta.title, official) < TITLE_MATCH:
+                if official := crossref_title(record):
+                    if problem := _record_conflict(meta, record):
+                        return replace(reference, identity_status="identifier_conflict", note=problem)
+                    restore = _omitted_subtitle(raw, meta, record)
+                    if not restore and meta.title and title_similarity(meta.title, official) < TITLE_MATCH:
                         return replace(reference, identity_status="title_disagreement",
                                        note="原書目篇名與 DOI 的 Crossref 正式篇名衝突")
-                    reference = replace(reference, title=meta.title or official, identity_status="crossref_doi",
+                    reference = replace(reference, title=official if restore or "�" in meta.title else meta.title or official, identity_status="crossref_doi",
                                         note="已核對 Crossref 紀錄的 DOI 與正式篇名",
                                         title_source="bibliography" if meta.title else "crossref",
                                         version=fingerprint([meta.doi, official, record.get("issued"),
@@ -227,7 +299,7 @@ class LegacyEvidenceProvider:
     def _cache_scope(case: CitationCase, reference: PreparedReference) -> tuple[str, bool]:
         shareable = (reference.identity_state == "checked" and bool(reference.version)
                      and bool(reference.doi or reference.arxiv_id))
-        binding = [reference.source_identity, reference.version, reference.title, reference.url]
+        binding = ["verified-document-v2", reference.source_identity, reference.version, reference.title, reference.url]
         return fingerprint(binding if shareable else [*case.key, case.ref_raw, *binding]), shareable
 
     def _fetch_fulltext(self, meta: ReferenceMetadata, case: CitationCase,
@@ -291,9 +363,17 @@ class LegacyEvidenceProvider:
         actual_arxiv = arxiv_locator(full_url)
         full_relation = arxiv_version_relation(requested_version or _arxiv_work(meta.arxiv_id), actual_arxiv)
         has_content = full.ok or full.status is FullTextStatus.ABSTRACT_PAGE_ONLY
+        problem = _document_problem(meta, case.ref_raw, full) if self.complete_source and full.ok else ""
         if has_content and (full_relation == "conflict" or _identifier_conflicts(meta, extract_reference_metadata(full_url))):
-            return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full_url, identity_status="source_mismatch",
-                                    note="全文來源的識別碼或明列版次與書目衝突", acquisition="live_fulltext", **base)
+            if not (self.complete_source and meta.doi and not requested_version):
+                return EvidenceSnapshot(EvidenceBasis.UNAVAILABLE, url=full_url, identity_status="source_mismatch",
+                                        note="全文來源的識別碼或明列版次與書目衝突", acquisition="live_fulltext", **base)
+            problem = "全文來源的識別碼與書目衝突"
+        if problem:
+            notes.append(problem + "，改查摘要")
+            full = FullTextResult(FullTextStatus.NO_OPEN_ACCESS)
+            base["fulltext_status"] = "source_version_unverified"
+            has_content = False
         # A publication DOI identifies the work, not an inferred preprint edition.
         # Check after cache reads too, before either HTML abstracts or PDF content.
         publication_only = (self.complete_source and meta.doi and not meta.arxiv_id

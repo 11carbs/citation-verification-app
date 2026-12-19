@@ -29,6 +29,21 @@ _DATE_TAIL = re.compile(r",?\s+(?:(?:January|February|March|April|May|June|July|
                         r"September|October|November|December)\s+)?(?:19|20)\d{2}[a-z]?\.?$", re.I)
 
 
+def apa_periodical(raw: str) -> tuple[str, str]:
+    """Anchor at a journal + volume, not the first punctuation in a title."""
+    import unicodedata
+    text = " ".join(unicodedata.normalize("NFKC", raw.replace("\u00ad", "")).split())
+    year = _APA_YEAR.search(text)
+    if not year:
+        return "", ""
+    rest = text[year.end():]
+    boundary = re.search(
+        r"(?:\.|(?<=[?!]))\s+([A-ZÀ-Þ][^.!?:\n]{2,110}?),\s*\d+(?:\s*\([^)]+\))?\s*(?:[,;:]|\.(?=\s*(?:https?://|doi:)))", rest)
+    if not boundary:
+        return "", ""
+    return _clean(re.sub(r"[\x00-\x1f\ufffd]", "�", rest[:boundary.start()])), boundary[1]
+
+
 def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
     """Return a title only when a recognizable bibliography boundary is present.
 
@@ -37,6 +52,8 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
     """
     text = _NUMBER.sub("", " ".join(raw.split()))
     apa = _APA_YEAR.search(text) if not ref_id.startswith("ref_n_") else None
+    if apa and (journal_title := apa_periodical(text)[0]):
+        return journal_title
     quoted = _QUOTED.search(text) if not apa else None
     if quoted:
         return _clean(quoted.group("title") or quoted.group("single"))

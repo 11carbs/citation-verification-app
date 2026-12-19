@@ -93,6 +93,17 @@ def normalize_title(title: str) -> str:
     return " ".join("".join(char if char.isalnum() else " " for char in clean_text(title).casefold()).split())
 
 
+def crossref_title(record: dict) -> str:
+    def first(field):
+        values = record.get(field)
+        return values[0].strip() if isinstance(values, list) and values and isinstance(values[0], str) else ""
+
+    title, subtitle = first("title"), first("subtitle")
+    if title and subtitle and not normalize_title(title).endswith(normalize_title(subtitle)):
+        return title.rstrip(": ") + ": " + subtitle
+    return title
+
+
 def title_similarity(a: str, b: str) -> float:
     left, right = normalize_title(a), normalize_title(b)
     return SequenceMatcher(None, left, right).ratio() if left and right else 0.0
@@ -243,6 +254,9 @@ class RequestsClient:
         self.wait_seconds += time.monotonic() - start
 
     def _wait_for_scholar(self, host: str, delay: float) -> bool:
+        if host == _CROSSREF_HOST and 0 < delay <= DEFAULT_RETRY_AFTER:
+            self._sleep(delay)
+            return True
         if host != _S2_HOST or not self._scholar_retry_available or delay > DEFAULT_RETRY_AFTER:
             return False
         self._scholar_retry_available = False
@@ -403,6 +417,11 @@ class _Lookup:
 
     def _usable_abstract(self, abstract: object, source: str) -> bool:
         problem = abstract_problem(abstract)
+        # Older indexes sometimes store a clipped opening paragraph as an
+        # abstract, without any explicit ellipsis. Never complete it ourselves.
+        if (not problem and source == "OpenAlex" and len(abstract) >= 200
+                and not re.search(r"""[.。!?！？][\s"’”')\]]*$""", abstract)):
+            problem = "索引文字結尾不完整，無法確認為完整摘要"
         if not problem:
             return True
         self.notes.append(f"{source} 有相符書目，但{problem}")
@@ -631,8 +650,7 @@ class _Lookup:
         data = self._fetch_backup("Crossref", url)
         record = _record(data.get("message"))
         if record and doi_value(record.get("DOI")) == self.meta.doi:
-            titles = record.get("title")
-            title = titles[0] if isinstance(titles, list) and titles else ""
+            title = crossref_title(record)
             if title_similarity(self.meta.title, title) == 1.0:
                 self.publication_authors = _author_names([
                     f"{author.get('given') or ''} {author.get('family') or ''}".strip()

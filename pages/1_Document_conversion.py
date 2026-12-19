@@ -20,7 +20,9 @@ from src.results_dashboard import (
 )
 from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.sticky_default import follow_suggestion
-from src.stage_two_models import VARIANTS
+from src.stage_two_models import VARIANTS, WEB_JEV
+from src.results_dashboard import classify_results, count_categories
+from src.result_table import build_result_rows, rows_to_csv_bytes
 from src.stage_two_web import checked_replay, direct_cache_path, run_web_review
 from src.stage_two_run import results_csv_bytes
 from src.complete_source import COMPLETE_SOURCE
@@ -155,6 +157,19 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
     if simulated:
         st.warning("離線測試模式：以下分類來自模擬回應，不是真實判斷結果。")
     method = st.selectbox("顯示哪一種判斷方法", methods, key="dashboard_method")
+    if method == WEB_JEV:
+        ready = set(ready_ids)
+        outcomes = classify_results(results, method, pair_ids=ready, simulated=simulated)
+        counts = count_categories(outcomes, len(ready))
+        summary_cards([(counts.total, "引用配對總數", "neutral"),
+                       (counts.supported, "支持", "green"),
+                       (counts.major, "不支持", "red"),
+                       (counts.minor, "資訊不足", "amber"),
+                       (counts.unverifiable, "無法查核", "neutral")])
+        rows = build_result_rows(results, method, outcomes)
+        st.download_button("下載方法 A 逐筆結果", rows_to_csv_bytes(rows),
+                           "jev-tfu-citation-results.csv", "text/csv", on_click="ignore")
+        return
     direct = method == "llm-direct"
     if direct:
         ready = set(ready_ids)
@@ -182,7 +197,7 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
 def review_controls(bundle, paper_outcome):
     st.subheader("查核已配對引用")
     payload = json.loads(bundle.to_json_bytes())
-    variants = st.multiselect("判斷方法", VARIANTS, default=["jev-v1", "llm-direct"])
+    variants = st.multiselect("判斷方法", (WEB_JEV, *VARIANTS), default=[WEB_JEV, "llm-direct"])
     st.caption(f"本次依配對順序查核全部 {len(bundle.ready_pairs)} 筆已配對引用。"
                "待核對列會保留原因；真實 API 會依選取方法與實際呼叫次數產生費用。")
     simulate = st.checkbox("離線測試（模擬結果）", value=True)
@@ -282,7 +297,7 @@ def review_controls(bundle, paper_outcome):
                      "snapshot_unverified": "來源未核實"}
     identity_labels = {"checked": "已核對", "pending": "待核對", "check_failed": "核對未成功",
                        "conflict": "書目身分衝突", "unknown": "未知"}
-    decision_labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持",
+    decision_labels = {"T": "支持", "F": "不支持", "U": "資訊不足", "supported": "支持", "uncertain": "不確定", "unsupported": "不支持",
                        "fully_supported": "完整支持", "partially_supported": "部分支持",
                        "insufficient_evidence": "來源內容不足"}
     for row in outcome["results"]:
@@ -292,7 +307,8 @@ def review_controls(bundle, paper_outcome):
             "配對": case["pair_id"], "原始引用句": originals.get(case["pair_id"], case["claim_text"]), "判斷用引用句": case["claim_text"], "對應參考文獻": case["ref_raw"],
             "篇名": ref.get("title"), "身分狀態": identity_labels.get(ref.get("identity_state"), ""), "方法": row["variant"],
             "分類": decision_labels.get(result.get("native_label") or row.get("label"), ""),
-            "共同比較分類": decision_labels.get(row.get("label"), ""),
+            "共同比較分類": ("資訊不足" if row["variant"] == WEB_JEV and row.get("label") == "uncertain"
+                         else decision_labels.get(row.get("label"), "")),
             "分數": result.get("score"), "查核依據": row.get("decision_basis"),
             "文獻來源": evidence.get("url") or ref.get("url"),
             "查核狀態": status_labels.get(row["status"], "請參考說明"),
