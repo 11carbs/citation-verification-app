@@ -331,7 +331,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
     st.session_state.paper_original_claims = originals
     if originals:
         st.caption(f"{len(originals)} 筆引用來自「一句引多篇」的句子，"
-                   "方法 A 依原句及指定文獻判斷，方法 B 維持原有子句。")
+                   "方法 A 依原句及指定文獻判斷，方法 B 也使用同一原句。")
     return outcome
 
 
@@ -366,13 +366,15 @@ def result_table(rows) -> None:
         badge = (f'<span style="background:{tone[0]};color:{tone[1]};padding:2px 8px;'
                  f'border-radius:10px;font-weight:600;white-space:nowrap">'
                  f'{escape(row["判斷結果"])}</span>')
-        detail = f'分數 {escape(row["分數"]) if row["分數"] else "—"}'
+        detail = "分類：" + escape(row.get("T/F/U") or "—")
         if "JEV 分類" in row:
             detail = "篇名相關性：" + escape(row["篇名相關性"] or "未判斷")
         if row["判斷結果"] == UNVERIFIABLE:
             detail = f'原因：{escape(row["原因"])}'
         elif row["依據"]:
             detail += f'<br>依據：{escape(row["依據"])}'
+        if row.get("Prompt 版本"):
+            detail += "<br>" + escape(str(row.get("模型") or "")) + "<br>" + escape(row["Prompt 版本"])
         if row.get("手動上傳紀錄"):
             detail += f'<br>{escape(row["手動上傳紀錄"])}'
         if row.get("錯誤詳情"):
@@ -388,7 +390,7 @@ def result_table(rows) -> None:
             evidence = '<span style="color:#98A2B3">未完成判斷</span>'
         claim_cell = (f'<div style="color:#101828;font-weight:700">'
                       f'送進比對：{highlight_marker(row["引用句"], row["引用標記"])}</div>')
-        if row.get("原句"):
+        if row.get("原句") and row["原句"] != row["引用句"]:
             # 一句多篇被切過，原句一定要並陳，人工才查得出切點對不對。
             claim_cell += (f'<div style="color:#101828;font-size:0.9rem;margin-top:8px">'
                            f'原句：{highlight_marker(row["原句"], row["引用標記"])}</div>')
@@ -510,7 +512,7 @@ with st.container(border=True):
             "① 欲比對的段落",
             key="claim_text",
             height=140,
-            help="請貼上含有 IEEE 文內引用編號（例如 [79]）的段落。",
+            help="手動貼上僅支援 IEEE 數字引用（例如 [79]），APA 請上傳整篇論文。",
         )
         st.text_area(
             "② 參考文獻清單（ref）",
@@ -668,7 +670,7 @@ if _review is not None:
             if len(_methods) > 1 else (_methods[0] if _methods else "")
         _direct = _method == "llm-direct"
         if _direct:
-            st.caption("方法 B 依引用句與被引文獻篇名給出支持分數，再依 0.40、0.70 分類為不支持、不確定或支持。")
+            st.caption("方法 B 只依指定文獻篇名判斷。僅主題相近不足以支持，篇名無法判斷時為資訊不足。")
         _outcomes = classify_results(_review["results"], _method,
                                      pair_ids=_ready_ids, simulated=_simulated)
         _counts = count_categories(_outcomes, _total)
@@ -678,8 +680,7 @@ if _review is not None:
             st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary",
                                file_name=f"{_name}-citation-results.csv",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
-        _categories = (("支持", "不確定", "不支持", UNVERIFIABLE) if _direct
-                       else ("支持", "不支持", "資訊不足", UNVERIFIABLE))
+        _categories = ("支持", "不支持", "資訊不足", UNVERIFIABLE)
         _cards = [("總計", _total, 100.0)]
         for name in _categories:
             count = sum(row["判斷結果"] == name for row in _rows)

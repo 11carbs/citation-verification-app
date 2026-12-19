@@ -157,7 +157,9 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
     if simulated:
         st.warning("離線測試模式：以下分類來自模擬回應，不是真實判斷結果。")
     method = st.selectbox("顯示哪一種判斷方法", methods, key="dashboard_method")
-    if method == WEB_JEV:
+    if method == WEB_JEV or (method == "llm-direct" and not any(
+            (r.get("model_result") or {}).get("score") is not None
+            for r in results if r["variant"] == method)):
         ready = set(ready_ids)
         outcomes = classify_results(results, method, pair_ids=ready, simulated=simulated)
         counts = count_categories(outcomes, len(ready))
@@ -167,8 +169,8 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
                        (counts.minor, "資訊不足", "amber"),
                        (counts.unverifiable, "無法查核", "neutral")])
         rows = build_result_rows(results, method, outcomes)
-        st.download_button("下載方法 A 逐筆結果", rows_to_csv_bytes(rows),
-                           "jev-tfu-citation-results.csv", "text/csv", on_click="ignore")
+        st.download_button("下載方法 A 逐筆結果" if method == WEB_JEV else "下載方法 B 逐筆結果", rows_to_csv_bytes(rows),
+                           method + "-citation-results.csv", "text/csv", on_click="ignore")
         return
     direct = method == "llm-direct"
     if direct:
@@ -307,14 +309,17 @@ def review_controls(bundle, paper_outcome):
             "配對": case["pair_id"], "原始引用句": originals.get(case["pair_id"], case["claim_text"]), "判斷用引用句": case["claim_text"], "對應參考文獻": case["ref_raw"],
             "篇名": ref.get("title"), "身分狀態": identity_labels.get(ref.get("identity_state"), ""), "方法": row["variant"],
             "分類": decision_labels.get(result.get("native_label") or row.get("label"), ""),
-            "共同比較分類": ("資訊不足" if row["variant"] == WEB_JEV and row.get("label") == "uncertain"
+            "共同比較分類": ("資訊不足" if result.get("classification_scheme") in {"choice_tfu", "direct_tfu"} and row.get("label") == "uncertain"
                          else decision_labels.get(row.get("label"), "")),
+            "模型": (result.get("api") or {}).get("model"), "Prompt 版本": result.get("prompt_version"),
             "分數": result.get("score"), "查核依據": row.get("decision_basis"),
             "文獻來源": evidence.get("url") or ref.get("url"),
             "查核狀態": status_labels.get(row["status"], "請參考說明"),
             "說明": "；".join(filter(None, (row.get("error"), evidence.get("note"), ref.get("note")))),
         })
     frame = pd.DataFrame(rows)
+    if "分數" in frame and frame["分數"].isna().all():
+        frame = frame.drop(columns="分數")
     st.dataframe(frame, hide_index=True, width="stretch")
     if not csv_data:
         complete_source = (outcome.get("manifest") or {}).get("settings", {}).get("source_input") == COMPLETE_SOURCE
@@ -402,7 +407,7 @@ if result is not None:
         for issue in outcome.issues:
             st.warning(f"{issue.code}：{issue.message}")
         if bundle is not None and outcome.pairs:
-            st.info("下表為引用配對預覽。新版 A／B 的分數與證據另顯示在查核結果。")
+            st.info("下表為引用配對預覽。新版 A／B 的分類與依據另顯示在查核結果。")
             st.caption("作者年份型文獻本來沒有原文編號；ref ID 是系統產生的識別碼。若無法對到文末書目，ref ID 與被引文獻會留空，原因顯示在配對狀態與錯誤狀態。")
             st.markdown(
                 "**暫定支持分類：** "

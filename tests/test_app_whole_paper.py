@@ -236,8 +236,8 @@ def test_method_b_displays_its_title_based_classification(tmp_path, monkeypatch)
     next(radio for radio in app.radio if radio.label == "判斷方法").set_value("llm-direct").run()
 
     assert not app.exception
-    assert any("分數 0.55" in text for text in texts(app, "markdown"))
-    assert any(tab.label == "不確定 1" for tab in app.tabs)
+    assert any("分類：U" in text for text in texts(app, "markdown"))
+    assert any(tab.label == "資訊不足 1" for tab in app.tabs)
     assert any(tab.label == "無法查核 0" for tab in app.tabs)
 
 
@@ -389,8 +389,7 @@ def multi_citation_pdf():
         return pdf.tobytes()
 
 
-def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monkeypatch):
-    """整句送的話，只講到半句的那幾篇必然被判成不支持。"""
+def test_both_methods_receive_original_sentence_and_target(tmp_path, monkeypatch):
     app = opened(tmp_path, monkeypatch)
     paper_uploader(app).set_value(("multi.pdf", multi_citation_pdf(), "application/pdf")).run()
     assert not app.exception
@@ -401,14 +400,13 @@ def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monke
     assert originals, "一句引兩篇卻沒有切出子句"
     for row in app.session_state["paper_review"]["results"]:
         original = originals[row["case"]["pair_id"]]
-        if row["variant"] == "jev-tfu":
-            assert row["case"]["claim_text"] == original
-        else:
-            assert len(row["case"]["claim_text"]) < len(original)
+        assert row["case"]["claim_text"] == original
+        if row["variant"] == "llm-direct":
+            assert row["model_result"]["input"]["claim"] == original
+            assert row["model_result"]["input"]["reference_number"] == row["case"]["ref_id"]
 
 
-def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch):
-    """切點可能切錯，原句一定要並陳，人工才查得出來。"""
+def test_the_original_sentence_is_shown_for_both_methods(tmp_path, monkeypatch):
     from src import claim_scope, result_table, stage_two_inputs
 
     scope_calls, downloads = [], []
@@ -442,7 +440,8 @@ def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch
     app.radio(key="paper_method").set_value("llm-direct").run()
     rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
     assert rows and all(row["原句"] == originals[row["pair_id"]] for row in rows)
-    assert all(row["引用句"] != row["原句"] for row in rows)
+    assert all(row["引用句"] == row["原句"] for row in rows)
+    assert "分數" not in rows[0]
 
 
 def cap_paper_bytes(claims=8):

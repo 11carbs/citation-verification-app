@@ -20,7 +20,7 @@ from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
 from src.stage_two_inputs import CitationCase, InputCase, _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
 from src.schemas import ReferenceMatchStatus
-from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels, WEB_JEV
+from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels, WEB_JEV, prompt_manifest
 from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_results, make_manifest
 
 
@@ -88,7 +88,7 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
         raise ValueError("查核筆數必須至少為 1。")
     # Preserve review rows as explicit non-call statuses.
     items = _from_batch(bundle)
-    if WEB_JEV in variants:
+    if WEB_JEV in variants or "llm-direct" in variants:
         originals = {p["pair_id"]: p["claim_text"] for p in bundle["ready_pairs"]}
         items = [replace(item, original_claim=originals.get(item.case.pair_id, "")) for item in items]
     if not items:
@@ -251,7 +251,10 @@ def checked_replay(raw, bundle):
             continue
         variant = row.get("variant")
         match = expected[key]
-        if variant == WEB_JEV:
+        version = (payload.get("manifest") or {}).get("prompt_versions", {}).get("llm-direct")
+        if variant == WEB_JEV or (variant == "llm-direct" and (
+                version == fingerprint(prompt_manifest()["llm-direct"]) or
+                (row.get("model_result") or {}).get("classification_scheme") == "direct_tfu")):
             originals = {p["pair_id"]: p["claim_text"] for p in bundle["ready_pairs"]}
             match = replace(match, claim_text=originals.get(match.pair_id, match.claim_text))
         if any(case.get(field) != getattr(match, field) for field in ("claim_text", "ref_id", "ref_raw")):

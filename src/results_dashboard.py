@@ -356,6 +356,17 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
                     reason = stage + "失敗：" + (row.get("error") or "模型回應異常")
                 outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, reason=reason, status=status)
             continue
+        if variant == "llm-direct" and (scheme == "direct_tfu" or
+                                        model.get("prompt_version", "").startswith("llm-title-tfu")):
+            native = model.get("native_label")
+            names = {"T": "支持", "F": "不支持", "U": "資訊不足"}
+            if (status == "completed" and basis == EvidenceBasis.TITLE.value
+                    and isinstance(native, str) and native in names and scheme == "direct_tfu"):
+                outcomes[pair_id] = PairOutcome(pair_id, names[native], native, None, scheme, basis, "", status)
+            else:
+                reason = row.get("error") or _STATUS_REASONS.get(status, "篇名分類回覆不符")
+                outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, reason=reason, status=status)
+            continue
         if variant == "llm-direct":
             labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持"}
             if status == "completed" and basis == EvidenceBasis.TITLE.value and label in labels:

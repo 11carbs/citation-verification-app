@@ -256,6 +256,8 @@ class StageTwoRunner:
 
     def _run_direct(self, item: InputCase) -> None:
         case = item.case
+        if item.original_claim:
+            case = replace(case, claim_text=item.original_claim)
         variant = "llm-direct"
         if item.reference and item.reference.identity_state == "conflict":
             self._record(item, variant, item.reference, status="identity_conflict",
@@ -279,11 +281,15 @@ class StageTwoRunner:
         if not title:
             self._record(item, variant, reference, status="missing_title", error="原書目缺少可用篇名")
             return
+        if not case.claim_text.strip() or not case.ref_id.strip():
+            self._record(item, variant, reference, status="review_required", error="缺少引用句或指定文獻")
+            return
         if len(case.claim_text) > MAX_CLAIM_CHARS or len(title) > MAX_TITLE_CHARS:
             self._record(item, variant, reference, status="input_limit", error="引用句或篇名超過字數上限")
             return
         requests = self.checkpoint.direct_requests
-        state = {"claim": case.claim_text, "title": title}
+        number = reference_number(case.ref_id)
+        state = {"claim": case.claim_text, "title": title, "reference_number": number}
         key = fingerprint([case.key, case.ref_id, self.checkpoint.simulated, self.models.direct_request_body(state)])
         owned, previous = requests.reserve(key, retry_errors=retry)
         if not owned:
@@ -298,7 +304,7 @@ class StageTwoRunner:
                 self._record(item, variant, reference, model_result=result)
             return
         try:
-            result = self._call(self.models.llm, case.claim_text, title)
+            result = self._call(self.models.llm, case.claim_text, title, number)
         except BudgetExhausted:
             requests.finish(key, previous)
             raise
@@ -495,7 +501,7 @@ class StageTwoRunner:
                 *, q1: dict | None = None, evidence: EvidenceSnapshot | None = None,
                 model_result: dict | None = None, status: str = "", error: str = "", label: str | None = None) -> None:
         case = item.case
-        if variant == WEB_JEV and item.original_claim:
+        if variant in (WEB_JEV, "llm-direct") and item.original_claim:
             case = replace(case, claim_text=item.original_claim)
         evidence_id = None
         # Preserve the original Crossref attempt in the preparation checkpoint.
@@ -510,7 +516,7 @@ class StageTwoRunner:
         if model_result is not None:
             status, label = model_result["status"], model_result.get("label")
             error = model_result.get("error", "")
-            if self.checkpoint.complete_source and status == "input_limit":
+            if variant != "llm-direct" and self.checkpoint.complete_source and status == "input_limit":
                 status = "source_input_limit"
                 error = "；".join(filter(None, (evidence.note if evidence else "", "完整摘要超過 JEV 輸入上限")))
             if (status == "completed" and evidence and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
@@ -648,7 +654,7 @@ _CSV_COLUMNS = (
     "model", "prompt_version", "request_id", "raw_response", "elapsed_seconds", "usage", "cost_usd", "cost_basis",
     "identity_state", "source_identity", "reference_version", "title_source",
     "snapshot_identity_status", "snapshot_acquisition", "error",
-    "requested_model", "returned_model", "reused", "title_sent",
+    "requested_model", "returned_model", "reused", "title_sent", "model_input",
 )
 
 
@@ -661,6 +667,7 @@ def _csv_row(record: dict) -> dict:
     ))
     for name in ("title", "doi", "url", "identity_status", "identity_state", "source_identity", "title_source"):
         output[name] = reference.get(name)
+    output["model_input"] = result.get("input")
     output.update(reference_version=reference.get("version"), snapshot_identity_status=evidence.get("identity_status"),
                   snapshot_acquisition=evidence.get("acquisition"))
     for name in ("basis", "fulltext_status", "abstract_status", "retrieval_status"):

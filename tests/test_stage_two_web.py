@@ -427,7 +427,7 @@ def test_direct_request_reused_across_limits_and_output_roots(tmp_path, monkeypa
     assert extended["summary"]["api"]["reused_model_calls"] == 1
     assert len(calls) == 2
     assert {frozenset(json.loads(body["messages"][1]["content"])) for body in calls} == {
-        frozenset({"claim", "title"})
+        frozenset({"claim", "title", "reference_number"})
     }
     replay = checked_replay(json.dumps(extended).encode(), bundle)
     assert replay["summary"]["efficiency"] == extended["summary"]["efficiency"]

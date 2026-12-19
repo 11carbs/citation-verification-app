@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import io
 from html import escape
 
@@ -75,6 +76,15 @@ def build_result_rows(results: list[dict], variant: str,
         direct = variant == "llm-direct"
         rows.append({
             "判斷結果": outcome.category,
+            "方法": variant,
+            "Prompt 版本": model.get("prompt_version", ""),
+            "模型": api.get("model", ""),
+            "實際輸入": json.dumps(model["input"], ensure_ascii=False) if model.get("input") else "",
+            "T/F/U": model.get("native_label", "") if model.get("classification_scheme") in
+                     {"choice_tfu", "direct_tfu"} and outcome.category != UNVERIFIABLE else "",
+            "請求模型": api.get("requested_model"), "回傳模型": api.get("returned_model") or api.get("model"),
+            "耗時秒數": api.get("elapsed_seconds"), "費用美元": api.get("cost_usd"),
+            "費用來源": api.get("cost_basis"),
             "分數": "" if outcome.score is None else (str(outcome.score) if direct else f"{outcome.score:.2f}"),
             "依據": outcome.basis if outcome.category != UNVERIFIABLE else "",
             "原因": outcome.reason or (
@@ -82,7 +92,8 @@ def build_result_rows(results: list[dict], variant: str,
                 if "已取得全文，但全文超過 JEV 輸入上限" in (row.get("evidence") or {}).get("note", "") else ""
             ),
             "引用句": case.get("claim_text", ""),
-            "原句": (originals or {}).get(pair_id, ""),
+            "原句": (case.get("claim_text", "") if direct and model.get("classification_scheme") == "direct_tfu"
+                   else (originals or {}).get(pair_id, "")),
             "引用標記": case.get("citation_marker", ""),
             "被引文獻": case.get("ref_raw", ""),
             "被引文獻篇名": reference.get("title") or case.get("title") or "",
@@ -126,7 +137,7 @@ def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     buffer = io.StringIO()
     extra = tuple(dict.fromkeys(key for row in rows for key in row if key not in COLUMNS and key != "來源證據"))
     columns = COLUMNS + extra
-    if "JEV 分類" in extra:
+    if "JEV 分類" in extra or ("模型分類" in extra and not any(r.get("分數") for r in rows)):
         columns = tuple(key for key in columns if key != "分數")
     writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()

@@ -502,10 +502,10 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
             return stub.open(request, timeout=timeout)
         messages = json.loads(request.data)["messages"]
         given = json.loads(messages[1]["content"])
-        assert given == {"claim": PAIR.claim_text, "title": TITLE.title}
+        assert given == {"claim": PAIR.claim_text, "title": TITLE.title, "reference_number": PAIR.ref_number}
         b_requests.append(given)
-        result = {"support_score": 0.10}
-        return BytesIO(json.dumps({"choices": [{"message": {"content": json.dumps(result)}}]}).encode())
+        result = {"classification": "F"}
+        return BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result)}}]}).encode())
 
     monkeypatch.setattr("src.stage_two_models.urlopen", open_method_b)
 
@@ -538,7 +538,7 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     else:
         assert row["status"] == "unverifiable"
         assert row["model_result"] is None
-    assert direct["model_result"]["score"] == 0.10
+    assert direct["model_result"]["native_label"] == "F" and "score" not in direct["model_result"]
     assert direct["label"] == "unsupported"
     assert direct["status"] == "completed"
     assert len(b_requests) == 1
