@@ -71,7 +71,7 @@ def test_each_upload_format_uses_whole_paper_pairing(extension):
     app.button[0].click().run()
     assert not app.exception
     assert app.session_state["converted_document"].source_format == extension
-    assert app.session_state["paper_extraction"].pairs[0].reference.ref_id == "ref_n_1"
+    assert app.session_state["conversion_extraction"].pairs[0].reference.ref_id == "ref_n_1"
     assert len(app.session_state["handoff_bundle"].ready_pairs) == 1
 
 

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from uuid import uuid4
 import sqlite3
+import re
 import time
 
 from src.abstract_sources import doi_value
@@ -40,7 +41,9 @@ class UploadEvidenceProvider(LegacyEvidenceProvider):
             return super()._fetch_fulltext(meta, case, reference)
         try:
             uploaded = file.fetch_with(self.resolver.fulltext)
-            if uploaded.ok and _matches_front_matter(uploaded.markdown, reference):
+            if uploaded.ok and (_matches_front_matter(uploaded.markdown, reference) or
+                                (file.name.lower().endswith(".pdf") and
+                                 _matches_front_matter(_identity_page(file, uploaded.markdown), reference))):
                 return replace(uploaded, note=f"手動上傳：{file.name}")
             reason = "篇名或識別碼無法核對" if uploaded.ok else uploaded.note or uploaded.status.value
         except (ValueError, OSError, RuntimeError) as error:
@@ -51,17 +54,34 @@ class UploadEvidenceProvider(LegacyEvidenceProvider):
         ))))
 
 
+def _identity_page(file, markdown):
+    # The normal converter may strip front matter. Inspect the actual title
+    # page for identity only. Never replace the submitted body with this page.
+    if not file.name.lower().endswith(".pdf"):
+        return markdown
+    import pymupdf
+    from src.document_conversion import _PYMUPDF_LOCK
+    with _PYMUPDF_LOCK, pymupdf.open(stream=file.data, filetype="pdf") as pdf:
+        return pdf[0].get_text() if len(pdf) else ""
+
+
 def _matches_front_matter(markdown, reference):
-    # Require the opening title and the cited identifier in the same front matter.
-    lines = [line for line in markdown.lstrip().splitlines()
+    lines = [line.lstrip("# ").strip() for line in markdown.lstrip().splitlines()
              if line.strip() and not line.lstrip().startswith("<!--")]
     if not lines or not reference.title:
         return False
-    first = lines[0].lstrip("#").strip()
-    if title_similarity(first, reference.title) < .95:
+    front = re.split(r"(?im)^\s*(?:references|bibliography|參考文獻)\s*$",
+                     "\n".join(lines)[:8000], maxsplit=1)[0]
+    opening = re.split(r"(?im)^\s*(?:abstract|introduction|摘要)\b", front, maxsplit=1)[0]
+    title_lines = opening.splitlines()[:10]
+    if not any(title_similarity(" ".join(title_lines[i:j]), reference.title) >= .95
+               for i in range(len(title_lines)) for j in range(i+1, min(i+4,len(title_lines))+1)):
         return False
-    boundary = next((i for i, line in enumerate(lines[1:20], 1) if line.startswith("#")), 20)
-    front = "\n".join(lines[:boundary])[:2500]
+    if reference.doi:
+        identifiers = {doi_value(v.rstrip(".,;")) for v in re.findall(
+            r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", front, re.I)}
+        if identifiers != {doi_value(reference.doi)}:
+            return False
     identity = extract_reference_metadata(front)
     if reference.doi and doi_value(identity.doi) != doi_value(reference.doi):
         return False
@@ -124,7 +144,16 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
         provider_factory = lambda: shared  # noqa: E731
         transport = simulated_transport
     else:
-        transport = OpenRouterTransport(config.get("OPENROUTER_API_KEY", ""), max_requests=request_cap)
+        # Every entry point (including pasted text) has a finite per-click limit.
+        from os import getenv
+        try:
+            ceiling = int(getenv("CITATION_REQUEST_LIMIT", "1500"))
+        except ValueError:
+            raise ValueError("管理者須設定正整數請求上限。") from None
+        if ceiling < 1:
+            raise ValueError("管理者須設定正整數請求上限。")
+        transport = OpenRouterTransport(config.get("OPENROUTER_API_KEY", ""),
+                                        max_requests=min(request_cap or ceiling, ceiling))
         # 全文快取預設開著。關掉的話，續跑與重跑會把每一篇被引文獻的全文重新
         # 下載一次——實測每篇取證約 48 秒，整篇論文等於白等十幾分鐘。
         # 只快取成功的結果，失敗不會被存成永久的失敗（見 FullTextCache.put）。
@@ -156,6 +185,29 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
             raise ValueError("無法寫入本機查核進度。請確認資料夾權限及路徑長度。") from error
         cache_path = Path(direct_cache) if direct_cache else Path(output_root) / "direct-requests.sqlite3"
         with closing(Checkpoint(output, manifest, direct_cache=cache_path)) as checkpoint:
+            if upload and not checkpoint.saved_steps():
+                # Same document, code, settings, session and batch only. Never
+                # seed a server checkpoint from a user-supplied replay file.
+                base = {**manifest, "settings": {**manifest["settings"], "manual_upload": []}}
+                prior = Path(output_root) / fingerprint(base)[:24] / "checkpoint.sqlite3"
+                changed = set(upload) if isinstance(upload, dict) else {upload[0]}
+                if prior.is_file():
+                    with closing(sqlite3.connect(prior.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                        db.execute("BEGIN")
+                        for item in selected:
+                            if item.case.ref_id in changed:
+                                continue
+                            rows = db.execute("SELECT step,data FROM records WHERE document=? AND pair=?",
+                                              item.case.key).fetchall()
+                            saved_steps = dict(rows)
+                            if all(v in saved_steps for v in variants):
+                                for step, data in rows:
+                                    record = json.loads(data)
+                                    result = record if step == "q1" else record.get("model_result")
+                                    if result and result.get("api"):
+                                        result["api"].update(reused=True, cost_usd=0.0,
+                                                             cost_basis="prior_checkpoint")
+                                    checkpoint.write(item.case.key, step, record)
             checkpoint.retry_direct_errors = retry_direct_errors
             start = time.monotonic()
             saved = checkpoint.saved_steps()
@@ -233,19 +285,27 @@ def direct_cache_path(session_state, query_params):
 
 def checked_replay(raw, bundle):
     """Only replay case rows whose original claim and bibliography match the PDF handoff."""
-    if len(raw) > 16 * 1024 * 1024:
-        raise ValueError("結果檔超過 16 MiB。")
+    if len(raw) > 64 * 1024 * 1024:
+        raise ValueError("結果檔超過 64 MiB。")
     payload = json.loads(raw)
     if not isinstance(payload, dict) or payload.get("schema_version") != "stage-two-results.v1":
         raise ValueError("請使用批次匯出的 stage-two-results.v1 JSON。")
     if not all(isinstance(payload.get(key), list) and all(isinstance(row, dict) for row in payload[key])
                for key in ("results", "cases", "stages", "api_calls")):
         raise ValueError("保存的批次結果結構不符。")
+    if not all(isinstance(row, dict) for key in ("results", "cases", "stages", "api_calls")
+               for row in payload[key]):
+        raise ValueError("保存的結果列格式錯誤。")
+    if any(not isinstance(payload.get(key, {}), dict) for key in ("manifest", "summary")):
+        raise ValueError("無法辨識設定或摘要。")
     expected = {(item.case.document_id, item.case.pair_id): item.case for item in _from_batch(bundle)}
     selected = []
     seen = set()
     for row in payload.get("results", []):
-        case = row.get("case", {})
+        if any(row.get(k) is not None and not isinstance(row.get(k), dict)
+               for k in ("case", "model_result", "reference", "evidence", "q1")):
+            raise ValueError("結果缺少可辨識的引用或來源資料。")
+        case = row.get("case") or {}
         key = (case.get("document_id"), case.get("pair_id"))
         if key not in expected:
             continue
@@ -256,7 +316,19 @@ def checked_replay(raw, bundle):
                 version == fingerprint(prompt_manifest()["llm-direct"]) or
                 (row.get("model_result") or {}).get("classification_scheme") == "direct_tfu")):
             originals = {p["pair_id"]: p["claim_text"] for p in bundle["ready_pairs"]}
-            match = replace(match, claim_text=originals.get(match.pair_id, match.claim_text))
+            original = originals.get(match.pair_id, match.claim_text)
+            # Old conflict records stored the exact scoped claim. Only upgrade
+            # that known representation, never an arbitrary different claim.
+            if (row.get("status") == "identity_conflict" and not row.get("model_result")
+                    and case.get("claim_text") == match.claim_text):
+                case["claim_text"] = original
+            match = replace(match, claim_text=original)
+        model_input = (row.get("model_result") or {}).get("input")
+        if (variant == WEB_JEV or (row.get("model_result") or {}).get("classification_scheme") == "direct_tfu") and model_input:
+            if not isinstance(model_input, dict) or model_input.get("claim") != match.claim_text:
+                raise ValueError("模型輸入的引用句與原始論文不符。")
+            if variant == WEB_JEV and model_input.get("evidence") != (row.get("evidence") or {}).get("text"):
+                raise ValueError("模型輸入與保存的來源文字不同。")
         if any(case.get(field) != getattr(match, field) for field in ("claim_text", "ref_id", "ref_raw")):
             raise ValueError("結果的原始引用句或書目與上傳論文不符。")
         if (key, variant) in seen:

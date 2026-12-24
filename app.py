@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from html import escape
 from pathlib import Path
 from uuid import uuid4
@@ -26,7 +27,8 @@ from src.results_dashboard import (
     unverifiable_reasons,
 )
 from src.stage_two_models import WEB_JEV
-from src.stage_two_web import direct_cache_path, run_pasted_review_items, run_web_review
+from src.result_table import complete_rows
+from src.stage_two_web import checked_replay, direct_cache_path, run_pasted_review_items, run_web_review
 from src.whole_paper import extract_whole_paper
 from src.mock_data import MOCK_CLAIM, MOCK_REFERENCES
 from src.pairing import build_pairing_outcome
@@ -36,7 +38,8 @@ from src.validation import validate_required_inputs
 
 # 轉檔那一層支援的副檔名（見 FullTextFetcher.fetch_upload）。少列一個，使用者就
 # 會傳進一個必定失敗的檔案，所以這份清單要跟著那邊一起改。
-MANUAL_UPLOAD_TYPES = ["pdf", "html", "htm", "xml", "nxml", "jats", "md", "markdown", "txt"]
+TEST_MODE = os.getenv("CITATION_TEST_MODE") == "1"
+MANUAL_UPLOAD_TYPES = ["pdf", "docx", "html", "htm", "xml", "nxml", "jats", "md", "markdown", "txt"]
 
 # 待查核論文只收 PDF 與 DOCX（docs/document-handoff-v1.md 第 9 行的上傳契約）。
 # 上限同樣照那份契約的 30 MiB；示意圖上的 200MB 是 Streamlit 的預設字樣，
@@ -63,9 +66,9 @@ st.set_page_config(
 
 
 def initialize_state() -> None:
-    st.session_state.setdefault("claim_text", MOCK_CLAIM)
-    st.session_state.setdefault("reference_text", MOCK_REFERENCES)
-    st.session_state.setdefault("use_mock_pipeline", True)
+    st.session_state.setdefault("claim_text", MOCK_CLAIM if TEST_MODE else "")
+    st.session_state.setdefault("reference_text", MOCK_REFERENCES if TEST_MODE else "")
+    st.session_state.setdefault("use_mock_pipeline", TEST_MODE)
     st.session_state.setdefault("manual_round", 0)
     st.session_state.setdefault("manual_upload_plan", {})
     st.session_state.setdefault("paper_round", 0)
@@ -105,7 +108,8 @@ def read_api_key(name: str) -> str:
     try:
         value = st.secrets.get(name, "")
     except StreamlitSecretNotFoundError:
-        return ""
+        value = ""
+    value = value or os.environ.get(name, "")
     return value.strip() if isinstance(value, str) else ""
 
 
@@ -276,7 +280,7 @@ def run_pasted_review() -> None:
         try:
             st.session_state.pasted_review = run_pasted_review_items(
                 outcome.pairs, paper_review_folder() / "pasted", config, simulated=simulated,
-                uploads=collect_manual_uploads(), direct_cache=direct_cache_path(st.session_state, st.query_params),
+                uploads=collect_manual_uploads(), direct_cache=direct_cache_path(st.session_state, {}),
                 retry_direct_errors=st.session_state.get("retry_direct_errors", False))
         except (ValueError, OSError) as error:
             st.error(str(error))
@@ -291,7 +295,7 @@ def paper_review_folder():
 
 
 def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | None = None,
-                     workers: int = DEFAULT_WORKERS):
+                     workers: int = DEFAULT_WORKERS, upload=None):
     """跑整篇論文的查核。兩條判斷路徑都跑。
 
     ``batch`` 是這一次要跑幾筆（依原配對順序）。整篇一次跑完動輒十幾分鐘，
@@ -312,8 +316,8 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
     try:
         outcome, _ = run_web_review(
             payload, (WEB_JEV, "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
-            paper_review_folder(), config, simulated=simulated, request_cap=request_cap,
-            workers=workers, direct_cache=direct_cache_path(st.session_state, st.query_params),
+            paper_review_folder(), config, simulated=simulated, upload=upload, request_cap=request_cap,
+            workers=workers, direct_cache=direct_cache_path(st.session_state, {}),
             retry_direct_errors=st.session_state.get("retry_direct_errors", False),
             progress=lambda done, total: bar.progress(done / total, text=f"已處理 {done}／{total} 筆"),
         )
@@ -326,7 +330,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
         case["pair_id"]: original_claims[case["pair_id"]]
         for case in outcome["cases"]
         if case["pair_id"] in original_claims
-        and case["claim_text"] != original_claims[case["pair_id"]]
+        and case.get("scoped_claim", case["claim_text"]) != original_claims[case["pair_id"]]
     }
     st.session_state.paper_original_claims = originals
     if originals:
@@ -369,7 +373,7 @@ def result_table(rows) -> None:
         detail = "分類：" + escape(row.get("T/F/U") or "—")
         if "JEV 分類" in row:
             detail = "篇名相關性：" + escape(row["篇名相關性"] or "未判斷")
-        if row["判斷結果"] == UNVERIFIABLE:
+        if row["判斷結果"] in (UNVERIFIABLE, "待人工核對", "尚未執行"):
             detail = f'原因：{escape(row["原因"])}'
         elif row["依據"]:
             detail += f'<br>依據：{escape(row["依據"])}'
@@ -384,14 +388,15 @@ def result_table(rows) -> None:
         reference = escape(row["被引文獻"])
         if row.get("實際送出篇名"):
             reference += f'<br>判斷用篇名：{escape(row["實際送出篇名"])}'
-        if row["連結"]:
+        if row.get("連結"):
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
         evidence = "篇名直接判斷" if "模型分類" in row else escape(row.get("依據", ""))
         if row["判斷結果"] == UNVERIFIABLE:
             evidence = '<span style="color:#98A2B3">未完成判斷</span>'
+        prefix = "送進比對：" if row["判斷結果"] not in ("待人工核對", "尚未執行") else "引用句："
         claim_cell = (f'<div style="color:#101828;font-weight:700">'
-                      f'送進比對：{highlight_marker(row["引用句"], row["引用標記"])}</div>')
+                      f'{prefix}{highlight_marker(row["引用句"], row["引用標記"])}</div>')
         if row.get("原句") and row["原句"] != row["引用句"]:
             # 一句多篇被切過，原句一定要並陳，人工才查得出切點對不對。
             claim_cell += (f'<div style="color:#101828;font-size:0.9rem;margin-top:8px">'
@@ -418,6 +423,7 @@ def result_table(rows) -> None:
 initialize_state()
 
 st.title("未獲來源支持引用偵測系統")
+st.caption("首頁｜上傳整篇論文，自動執行方法 A 和 B。需要預覽轉檔或單選方法，可從側欄進入 Document conversion。")
 st.caption("上傳論文全文（格式限定 PDF、DOCX）")
 
 _extracted = st.session_state.paper_extraction is not None
@@ -435,8 +441,9 @@ with st.container(border=True):
         "開發測試模式：使用 mock 摘要與 Jev 結果",
         key="use_mock_pipeline",
         help="此模式不會呼叫外部 API；結果只用來測試串接與畫面。",
-    )
+    ) if TEST_MODE else False
     if not use_mock_pipeline:
+        st.caption("真實查核會產生費用。請下載結果後再關閉分頁。重新開啟網站不會自動接續舊批次。")
         st.caption("方法 A 會將引用句和被引文獻的完整全文或摘要送往 OpenRouter 判斷。"
                    "請僅上傳可交由外部服務處理的被引全文。方法 B 只送引用句與被引文獻篇名。")
     paper = st.file_uploader(
@@ -466,62 +473,82 @@ with st.container(border=True):
         st.error(f"「{st.session_state.paper_name}」已收到，但沒有產生擷取結果，也沒有錯誤訊息。"
                  "請按「清除」後重新上傳；若重試仍然如此，請看 Manage app 的 log。")
 
-    with st.expander("② 手動上傳被引文獻（備援，可不填）"):
-        st.caption(
-            "系統取不到全文的文獻（付費牆、掃描檔、查不到），可以自己上傳。"
-            f"支援 {'、'.join(MANUAL_UPLOAD_TYPES)}。"
-            "有上傳的那一條 ref 直接用你的檔案，不再連網找；檔案轉不出內容時會照常"
-            "走自動流程，原因寫在結果表的「摘要查詢紀錄」。\n\n"
-            "⚠️ 要上傳**完整全文**。出版社的付費牆頁面、只抄一段的筆記都會被擋下來"
-            "（轉出來不到 1000 字就不算全文），因為那種內容會讓系統給出看起來有憑有據、"
-            "其實是假的「不支持」。"
-        )
-        uploads = st.file_uploader(
-            "被引文獻檔案",
-            type=MANUAL_UPLOAD_TYPES,
-            accept_multiple_files=True,
-            key=f"manual_files_{st.session_state.manual_round}",
-        )
-        if uploads:
-            st.caption("指定每個檔案對應的 ref 編號。留 0 表示這次不使用這個檔案。")
-            for item in uploads:
-                name_column, number_column = st.columns([4, 1])
-                name_column.text(f"{item.name}（{item.size:,} bytes）")
-                number_column.number_input(
-                    "ref 編號", min_value=0, step=1, key=manual_ref_key(item),
-                    label_visibility="collapsed",
-                )
-        plan = assign_manual_uploads(uploads or [], st.session_state.reference_text)
-        st.session_state.manual_upload_plan = plan.uploads
-        st.session_state.manual_bound_refs = plan.keep
-        for problem in plan.problems:
-            st.error(problem)
-        st.info("⚠️ 這一區目前只對下方「舊版輸入」的貼上流程生效，**不會**套用到上傳的論文。"
-                "上傳論文要補全文，請改用側邊欄的整篇論文頁。")
-        if plan.uploads:
-            # 把檔案會被當成「哪一篇文獻」寫出來。只印編號的話，換了一篇論文卻沒按
-            # 「清除」時，畫面看起來一切正常，實際上拿的是上一篇的全文。
-            st.success("比對時會使用：")
-            for number in sorted(plan.uploads):
-                st.caption(f"[{number}] {plan.uploads[number].name} → {plan.bound[number]}")
+    paper_upload = None
+    if paper is not None and st.session_state.paper_bundle:
+        current = st.session_state.paper_bundle
+        refs = {p.reference.ref_id: p.reference.raw_text for p in current.ready_pairs}
+        if refs:
+            with st.expander("② 補傳指定被引文獻全文（選填）"):
+                st.caption("請選書目再上傳。核對篇名及 DOI 或 arXiv 編號後使用，未通過會改查公開來源。")
+                binding = str(st.session_state.paper_file_id)
+                selected = st.selectbox("被引文獻對應書目", list(refs), format_func=refs.get,
+                                        key="binding_" + binding)
+                attachment = st.file_uploader("被引文獻全文", type=["pdf", "docx", "txt"],
+                                              key=f"source_{binding}_{selected}", max_upload_size=30)
+                if attachment:
+                    paper_upload = (selected, ManualUpload(attachment.name, attachment.getvalue()))
+                    st.info("按開始比對後重新核對指定文獻。請查看結果是否採用補件。")
+            with st.expander("載入已保存的查核結果"):
+                saved = st.file_uploader("批次查核結果 JSON", type=["json"], max_upload_size=64,
+                                         key="replay_" + binding)
+                if st.button("核對並顯示保存的結果", disabled=saved is None):
+                    try:
+                        st.session_state.paper_review = checked_replay(
+                            saved.getvalue(), json.loads(current.to_json_bytes()))
+                    except (ValueError, TypeError, AttributeError, KeyError) as error:
+                        st.error(f"無法載入查核結果：{error}")
+    elif paper is None:
+        with st.expander("② 手動上傳被引文獻（備援，可不填）"):
+            st.caption(
+                "系統取不到全文的文獻（付費牆、掃描檔、查不到），可以自己上傳。"
+                f"支援 {'、'.join(MANUAL_UPLOAD_TYPES)}。"
+                "。請上傳有篇名及識別碼的完整文件。未通過身分核對會改用自動查找。"
+            )
+            uploads = st.file_uploader(
+                "被引文獻檔案",
+                type=MANUAL_UPLOAD_TYPES,
+                accept_multiple_files=True,
+                key=f"manual_files_{st.session_state.manual_round}",
+            )
+            st.info("貼上段落的補件不會套用到上傳的論文。請先上傳論文，再選取對應書目補件。")
+            if uploads:
+                st.caption("指定每個檔案對應的 ref 編號。留 0 表示這次不使用這個檔案。")
+                for item in uploads:
+                    name_column, number_column = st.columns([4, 1])
+                    name_column.text(f"{item.name}（{item.size:,} bytes）")
+                    number_column.number_input(
+                        "ref 編號", min_value=0, step=1, key=manual_ref_key(item),
+                        label_visibility="collapsed",
+                    )
+            plan = assign_manual_uploads(uploads or [], st.session_state.reference_text)
+            st.session_state.manual_upload_plan = plan.uploads
+            st.session_state.manual_bound_refs = plan.keep
+            for problem in plan.problems:
+                st.error(problem)
+            if plan.uploads:
+                # 把檔案會被當成「哪一篇文獻」寫出來。只印編號的話，換了一篇論文卻沒按
+                # 「清除」時，畫面看起來一切正常，實際上拿的是上一篇的全文。
+                st.success("比對時會使用：")
+                for number in sorted(plan.uploads):
+                    st.caption(f"[{number}] {plan.uploads[number].name} → {plan.bound[number]}")
 
-    # 舊版的貼上輸入。示意圖把這兩個文字框從主流程拿掉了，但手動上傳被引文獻的
-    # ref 編號綁定目前仍靠這份清單（src/app 的 assign_manual_uploads），所以先收進
-    # 摺疊區保留，不刪。要真的拿掉，把這個 expander 連同 claim_text／reference_text
-    # 的狀態一起移除即可。
-    with st.expander("舊版輸入：直接貼上段落與參考文獻（手動上傳的 ref 編號以這份清單為準）"):
-        st.text_area(
-            "① 欲比對的段落",
-            key="claim_text",
-            height=140,
-            help="手動貼上僅支援 IEEE 數字引用（例如 [79]），APA 請上傳整篇論文。",
-        )
-        st.text_area(
-            "② 參考文獻清單（ref）",
-            key="reference_text",
-            height=260,
-            help="請貼上論文最後的參考文獻清單，不用先挑選。",
-        )
+        # 舊版的貼上輸入。示意圖把這兩個文字框從主流程拿掉了，但手動上傳被引文獻的
+        # ref 編號綁定目前仍靠這份清單（src/app 的 assign_manual_uploads），所以先收進
+        # 摺疊區保留，不刪。要真的拿掉，把這個 expander 連同 claim_text／reference_text
+        # 的狀態一起移除即可。
+        with st.expander("手動貼上段落與參考文獻（僅限 IEEE 方括號編號）"):
+            st.text_area(
+                "① 欲比對的段落",
+                key="claim_text",
+                height=140,
+                help="手動貼上僅支援 IEEE 數字引用（例如 [79]），APA 請上傳整篇論文。",
+            )
+            st.text_area(
+                "② 參考文獻清單（ref）",
+                key="reference_text",
+                height=260,
+                help="請貼上論文最後的參考文獻清單，不用先挑選。",
+            )
 
     paper_outcome = st.session_state.paper_extraction
     paper_bundle = st.session_state.paper_bundle
@@ -561,15 +588,28 @@ with st.container(border=True):
 
     # 只要選了檔案就一律走上傳流程。少了這個判斷，檔案讀不出來時按鈕會掉回舊版
     # 貼上流程，拿 demo 用的 MOCK 文字跑出一份看起來正常、其實跟上傳的論文無關的結果。
+    if paper_outcome:
+        for issue in paper_outcome.issues:
+            if issue.code in ("MULTIPLE_BIBLIOGRAPHIES", "NO_SUPPORTED_CITATIONS"):
+                st.warning(issue.message + " 上標引用可能無法辨認，請人工核對。")
+        if paper_bundle and paper_bundle.review_pairs:
+            with st.expander("待人工核對的引用"):
+                st.dataframe([{"引用句": p.claim_text, "原因": p.error_message}
+                              for p in paper_bundle.review_pairs], hide_index=True)
+                if not paper_bundle.ready_pairs:
+                    st.download_button("下載待核對清單", rows_to_csv_bytes(
+                        complete_rows([], paper_outcome.pairs, "")), "review.csv")
     paper_selected = bool(st.session_state.paper_name)
     # 一次跑完整篇動輒十幾分鐘（實測每篇被引文獻取證約 48 秒），所以把筆數選項
     # 留給使用者。預設少量，確認流程正確再跑完剩下的。
     batch = ready_count
     if paper_selected and ready_count > 1:
+        if paper_upload:
+            st.session_state.paper_batch_size = ready_count
         batch = int(st.number_input(
             "本次查核幾筆（依配對順序，其餘可之後續跑）",
             min_value=1, max_value=ready_count, value=min(5, ready_count), step=1,
-            key="paper_batch_size",
+            key="paper_batch_size", disabled=bool(paper_upload),
             help="整篇一次跑完動輒十幾分鐘。先跑少量確認流程正確，再跑完剩下的。"))
         if batch < ready_count:
             st.caption(f"這次只跑前 {batch} 筆，剩下 {ready_count - batch} 筆會記成「尚未執行」，"
@@ -597,12 +637,12 @@ with st.container(border=True):
         # 否則把筆數從 5 調到 69 之後，上限還停在 45，跑到第十幾筆就被自己的
         # 煞車擋下來，畫面只說「請求上限已達」，看不出是筆數沒帶上去。
         follow_suggestion(st.session_state, "paper_request_cap", suggested)
-        entered = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
+        entered = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 套用站台上限）",
                                       min_value=0, value=suggested, step=10,
                                       key="paper_request_cap"))
         request_cap = entered or None
         st.caption(f"這次會跑 {batch} 筆，兩種判斷方法都跑。"
-                   "達到上限會停下並保存進度，可以再按一次續跑。填 0 等於沒有費用上限。")
+                   "達到上限會停下並保存進度，可以再按一次續跑。填 0 仍受站台每次請求上限限制。")
         if request_cap and request_cap < suggested:
             st.warning(f"上限 {request_cap} 低於這 {batch} 筆的概估需求 {suggested}，"
                        "會跑到一半停下來。進度會保存，可以再按一次續跑。")
@@ -623,7 +663,7 @@ with st.container(border=True):
                 try:
                     st.session_state.paper_review = run_paper_review(
                         paper_bundle, st.session_state.use_mock_pipeline, request_cap, batch,
-                        workers,
+                        workers, upload=paper_upload,
                     )
                 except (ValueError, OSError) as error:
                     st.session_state.paper_review = None
@@ -678,8 +718,20 @@ if _review is not None:
         _counts = count_categories(_outcomes, _total)
         _rows = build_result_rows(_review["results"], _method, _outcomes,
                                   st.session_state.paper_original_claims if _direct and not _pasted else {})
+        if not _pasted:
+            _rows = complete_rows(_rows, st.session_state.paper_extraction.pairs, _method)
+            if (_review.get("summary") or {}).get("replayed"):
+                st.info("顯示載入的保存結果，未重新呼叫模型。")
+            for note in dict.fromkeys(r.get("手動上傳紀錄") for r in _rows if r.get("手動上傳紀錄")):
+                if "未採用" in note:
+                    st.warning(note)
+                else:
+                    st.success(note)
         with download:
-            st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary",
+            if not _pasted:
+                st.download_button("下載重播 JSON", json.dumps(_review, ensure_ascii=False).encode(),
+                                   file_name="citation-results.json", mime="application/json", on_click="ignore")
+            st.download_button("下載結果", rows_to_csv_bytes(_rows), type="primary", on_click="ignore",
                                file_name=f"{_name}-citation-results.csv",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
         _categories = ("支持", "不支持", "資訊不足", UNVERIFIABLE)
@@ -687,6 +739,8 @@ if _review is not None:
         for name in _categories:
             count = sum(row["判斷結果"] == name for row in _rows)
             _cards.append((name, count, _counts.share(count)))
+        if _review_pairs:
+            st.caption(f"待人工核對 {_review_pairs} 筆（已包含在逐筆表和 CSV）")
         category_cards(_cards)
         if _direct:
             _cost = ((_review.get("summary") or {}).get("efficiency") or {}).get("methods", {}).get(_method, {})
@@ -704,7 +758,7 @@ if _review is not None:
                        "「資訊不足」表示讀過來源仍難以判斷。「無法查核」表示未取得可核對來源或執行失敗。")
         if _review_pairs:
             st.caption(f"另有 {_review_pairs} 筆引用的配對不唯一，沒有送去比對，"
-                       "也不計入上面統計（百分比的分母是已執行的筆數；總計是送去比對的 "
+                       "也不計入上面統計（百分比以已執行為分母，配對總數為 "
                        f"{_total} 筆）。")
         _reasons = unverifiable_reasons(_outcomes)
         if _reasons:
@@ -714,8 +768,10 @@ if _review is not None:
 
     with st.container(border=True):
         st.subheader("引用比對結果")
+        _categories += tuple(s for s in ("尚未執行", "待人工核對")
+                             if any(r["判斷結果"] == s for r in _rows))
         _labels = [f"全部 {len(_rows)}"] + [
-            f"{name} {value}" for name, value, _ in _cards[1:]
+            f"{name} {len(filter_rows(_rows, name))}" for name in _categories
         ]
         for tab, category in zip(st.tabs(_labels), [None, *_categories]):
             with tab:

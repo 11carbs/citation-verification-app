@@ -22,7 +22,7 @@ from src.parallel_review import DEFAULT_WORKERS, MAX_WORKERS
 from src.sticky_default import follow_suggestion
 from src.stage_two_models import VARIANTS, WEB_JEV
 from src.results_dashboard import classify_results, count_categories
-from src.result_table import build_result_rows, rows_to_csv_bytes
+from src.result_table import complete_rows, build_result_rows, rows_to_csv_bytes
 from src.stage_two_web import checked_replay, direct_cache_path, run_web_review
 from src.stage_two_run import results_csv_bytes
 from src.complete_source import COMPLETE_SOURCE
@@ -36,10 +36,10 @@ def format_locations(locations):
 
 
 def local_review_folder():
-    token = st.query_params.get("review")
+    token = st.session_state.get("review_session")
     if not isinstance(token, str) or len(token) != 32 or any(char not in "0123456789abcdef" for char in token):
         token = uuid4().hex
-        st.query_params["review"] = token
+        st.session_state["review_session"] = token
     return Path("output") / "stage-two-web" / token
 
 
@@ -168,7 +168,20 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
                        (counts.major, "不支持", "red"),
                        (counts.minor, "資訊不足", "amber"),
                        (counts.unverifiable, "無法查核", "neutral")])
-        rows = build_result_rows(results, method, outcomes)
+        rows = complete_rows(build_result_rows(results, method, outcomes), outcome.pairs, method)
+        for status in ("尚未執行", "待人工核對"):
+            amount = sum(r["判斷結果"] == status for r in rows)
+            if amount:
+                st.caption(f"{status} {amount} 筆（已包含在 CSV）")
+        for note in dict.fromkeys(r.get("手動上傳紀錄") for r in rows if r.get("手動上傳紀錄")):
+            if "未採用" in note:
+                st.warning(note)
+            else:
+                st.success(note)
+        if not TEST_MODE:
+            st.dataframe([{k: row.get(k, "") for k in
+                           ("pair_id", "查核狀態", "引用句", "被引文獻", "依據", "原因")}
+                          for row in rows], hide_index=True, width="stretch")
         st.download_button("下載方法 A 逐筆結果" if method == WEB_JEV else "下載方法 B 逐筆結果", rows_to_csv_bytes(rows),
                            method + "-citation-results.csv", "text/csv", on_click="ignore")
         return
@@ -196,13 +209,17 @@ def actual_judgment_summary(outcome, results, *, simulated=False, variants=(), r
         st.warning(f"有 {counts.unknown} 筆的狀態不在已知分類內，請看結果表的 status 欄，不要當成已完成。")
 
 
+TEST_MODE = os.getenv("CITATION_TEST_MODE") == "1"
+
+
 def review_controls(bundle, paper_outcome):
     st.subheader("查核已配對引用")
+    st.caption("進度在本分頁保存，關閉前請下載 JSON。重新載入只供查看，不會繼續付費查核。")
     payload = json.loads(bundle.to_json_bytes())
-    variants = st.multiselect("判斷方法", (WEB_JEV, *VARIANTS), default=[WEB_JEV, "llm-direct"])
+    variants = st.multiselect("判斷方法", (WEB_JEV, *VARIANTS) if TEST_MODE else (WEB_JEV, "llm-direct"), default=[WEB_JEV, "llm-direct"])
     st.caption(f"本次依配對順序查核全部 {len(bundle.ready_pairs)} 筆已配對引用。"
                "待核對列會保留原因；真實 API 會依選取方法與實際呼叫次數產生費用。")
-    simulate = st.checkbox("離線測試（模擬結果）", value=True)
+    simulate = st.checkbox("離線測試（模擬結果）", value=True) if TEST_MODE else False
     retry = st.checkbox("續跑時重試先前的 API 錯誤", value=False)
     # 每次查核的筆數上限已拿掉，所以真實模式保留一個可調的請求上限當煞車。
     # 預設值＝已配對筆數 ×（方法數＋Q1）× 重試次數，也就是一次跑完的概估上限。
@@ -214,11 +231,11 @@ def review_controls(bundle, paper_outcome):
         # 但有了 key，value= 只在第一次有效，所以換論文或改判斷方法之後，上限
         # 要自己跟著新的建議值走，否則會停在舊論文算出來的數字。
         follow_suggestion(st.session_state, "review_request_cap", suggested)
-        cap = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 表示不限）",
+        cap = int(st.number_input("本次模型 HTTP 請求上限（含重試，0 套用站台上限）",
                                   min_value=0, value=suggested, step=10,
                                   key="review_request_cap"))
         st.caption(f"目前設定會把整篇 {len(bundle.ready_pairs)} 筆已配對引用一次跑完。"
-                   "達到上限會停下並保存進度，可再按續跑。填 0 等於沒有費用上限。")
+                   "達到上限會停下並保存進度，可再按續跑。填 0 仍受站台每次請求上限限制。")
         if cap and cap < suggested:
             st.warning(f"上限 {cap} 低於這 {len(bundle.ready_pairs)} 筆的概估需求 {suggested}，"
                        "會跑到一半停下來。進度會保存，可再按一次續跑。")
@@ -239,7 +256,7 @@ def review_controls(bundle, paper_outcome):
         if refs:
             ref_id = st.selectbox("被引文獻對應書目", list(refs), format_func=refs.get)
             file = st.file_uploader("被引文獻檔案", type=["md", "markdown", "txt", "xml", "nxml", "jats",
-                                                                        "html", "htm", "pdf"], key="stage_two_reference_file")
+                                                                        "html", "htm", "pdf", "docx"], max_upload_size=30, key=f"stage_two_reference_{paper_outcome.document_id}_{ref_id}")
             if file:
                 manual = (ref_id, ManualUpload(file.name, file.getvalue()))
             st.caption("先以檔案開頭的篇名與 DOI／arXiv ID 核對。同名或無法核對的檔案會退回自動取證。")
@@ -253,18 +270,18 @@ def review_controls(bundle, paper_outcome):
                 progress=lambda completed, total: bar.progress(
                     completed / total, text=f"已處理 {completed}／{total} 筆"
                 ),
-                direct_cache=direct_cache_path(st.session_state, st.query_params),
+                direct_cache=direct_cache_path(st.session_state, {}),
             )
             st.session_state["stage_two_web_result"] = (outcome, csv_data, False)
         except (ValueError, OSError) as error:
             st.error(str(error))
     with st.expander("載入已保存的查核結果"):
-        saved = st.file_uploader("批次查核結果 JSON", type=["json"], key="stage_two_replay_file")
+        saved = st.file_uploader("批次查核結果 JSON", type=["json"], max_upload_size=64, key="stage_two_replay_file")
         if st.button("核對並顯示保存的結果", disabled=saved is None):
             try:
                 outcome = checked_replay(saved.getvalue(), payload)
                 st.session_state["stage_two_web_result"] = (outcome, b"", True)
-            except (ValueError, TypeError, AttributeError) as error:
+            except (ValueError, TypeError, AttributeError, KeyError) as error:
                 st.error(str(error))
     current = st.session_state.get("stage_two_web_result")
     if current is None:
@@ -285,7 +302,7 @@ def review_controls(bundle, paper_outcome):
                             variants=(outcome.get("manifest") or {}).get("variants") or (),
                             ready_ids=(pair.pair_id for pair in bundle.ready_pairs))
     direct_summary = (summary.get("efficiency") or {}).get("methods", {}).get("llm-direct")
-    if direct_summary:
+    if direct_summary and not replayed:
         api = direct_summary["attributed_api_cost"]
         st.caption(f"方法 B 模型呼叫 {api['model_calls']} 次，重用 {api.get('reused_model_calls', 0)} 筆，"
                    f"模型耗時 {direct_summary['llm_seconds']:.2f} 秒，已回報費用 US$ {api['known_usd']:.6f}。"
@@ -321,19 +338,21 @@ def review_controls(bundle, paper_outcome):
     frame = pd.DataFrame(rows)
     if "分數" in frame and frame["分數"].isna().all():
         frame = frame.drop(columns="分數")
-    st.dataframe(frame, hide_index=True, width="stretch")
+    if TEST_MODE:
+        st.dataframe(frame, hide_index=True, width="stretch")
     if not csv_data:
         complete_source = (outcome.get("manifest") or {}).get("settings", {}).get("source_input") == COMPLETE_SOURCE
         csv_data = results_csv_bytes(outcome["results"], complete_source=complete_source)
-    st.download_button("下載查核結果 CSV", csv_data, "stage-two-results.csv", "text/csv", on_click="ignore")
-    st.download_button("下載查核結果 JSON", json.dumps(outcome, ensure_ascii=False, indent=2),
+    if TEST_MODE:
+        st.download_button("下載查核結果 CSV", csv_data, "stage-two-results.csv", "text/csv", on_click="ignore")
+    st.download_button("下載查核結果 JSON", json.dumps(outcome, ensure_ascii=False),
                        "stage-two-results.json", "application/json", on_click="ignore")
 
 
 st.set_page_config(page_title="未獲來源支持引用偵測系統", layout="wide")
 st.title("未獲來源支持引用偵測系統")
-st.caption("上傳 PDF 或 DOCX 論文，自動擷取引用並配對文末參考文獻。")
-if st.toggle("查看新版結果介面示範（假資料）", value=False):
+st.caption("進階查核｜先檢查轉檔與配對，再選擇方法、補件或載入保存的 JSON。一般查核請使用首頁。")
+if TEST_MODE and st.toggle("查看新版結果介面示範（假資料）", value=False):
     interface_example()
     st.divider()
 uploaded = st.file_uploader(
@@ -346,7 +365,7 @@ data = uploaded.getvalue() if uploaded is not None else None
 identity = (filename, sha256(data).hexdigest()) if data is not None else None
 if st.session_state.get("converted_identity") != identity:
     st.session_state.pop("converted_document", None)
-    st.session_state.pop("paper_extraction", None)
+    st.session_state.pop("conversion_extraction", None)
     st.session_state.pop("handoff_bundle", None)
     st.session_state.pop("stage_two_web_result", None)
     st.session_state["converted_identity"] = identity
@@ -359,11 +378,11 @@ if st.button("分析引用", type="primary"):
             converted = convert_document(data, filename)
             st.session_state["converted_document"] = converted
             extracted = extract_whole_paper(converted)
-            st.session_state["paper_extraction"] = extracted
+            st.session_state["conversion_extraction"] = extracted
             st.session_state["handoff_bundle"] = build_handoff_bundle(converted, extracted)
         except ConversionError as error:
             st.session_state.pop("converted_document", None)
-            st.session_state.pop("paper_extraction", None)
+            st.session_state.pop("conversion_extraction", None)
             st.session_state.pop("handoff_bundle", None)
             st.error(f"{error.code}：{error}")
         except HandoffValidationError as error:
@@ -376,7 +395,7 @@ if result is not None:
     for warning in result.warnings:
         st.warning(warning)
 
-    outcome = st.session_state.get("paper_extraction")
+    outcome = st.session_state.get("conversion_extraction")
     if outcome is not None:
         bundle = st.session_state.get("handoff_bundle")
         st.subheader("第一步｜引用擷取與配對")
@@ -392,7 +411,7 @@ if result is not None:
                        (len(bundle.review_pairs) if bundle else 0, "待核對配對", "amber")])
         if bundle is not None:
             st.caption(
-                f"找到唯一 ref、可交第二人查來源：{len(bundle.ready_pairs)} 筆；"
+                f"已配對、可進入查核：{len(bundle.ready_pairs)} 筆；"
                 f"需人工核對：{len(bundle.review_pairs)} 筆。"
             )
         with st.expander("查看辨識的參考文獻"):
@@ -406,20 +425,21 @@ if result is not None:
             else:
                 st.info("尚未辨識到參考文獻條目。")
         for issue in outcome.issues:
-            st.warning(f"{issue.code}：{issue.message}")
+            st.warning(issue.message)
         if bundle is not None and outcome.pairs:
             st.info("下表為引用配對預覽。新版 A／B 的分類與依據另顯示在查核結果。")
             st.caption("作者年份型文獻本來沒有原文編號；ref ID 是系統產生的識別碼。若無法對到文末書目，ref ID 與被引文獻會留空，原因顯示在配對狀態與錯誤狀態。")
             st.markdown(
-                "**暫定支持分類：** "
+                "**判斷結果**　"
                 "<span style='background:#E8F5E9;color:#1B5E20;padding:3px 10px;border-radius:12px;font-weight:600'>支持</span> "
-                "<span style='background:#FFF3E0;color:#A65300;padding:3px 10px;border-radius:12px;font-weight:600'>不確定</span> "
+                "<span style='background:#FFF3E0;color:#A65300;padding:3px 10px;border-radius:12px;font-weight:600'>資訊不足</span> "
                 "<span style='background:#FDECEC;color:#B42318;padding:3px 10px;border-radius:12px;font-weight:600'>不支持</span>",
                 unsafe_allow_html=True,
             )
             frame = pd.DataFrame(whole_paper_result_rows(bundle))
             st.dataframe(
-                style_output_dataframe(frame, ["方法 A 支持分類（暫定）", "方法 B 支持分類（暫定）"]),
+                frame if TEST_MODE else frame[[key for key in frame
+                                               if not key.startswith(("方法 A", "方法 B"))]],
                 hide_index=True, width="stretch",
                 column_config={
                     "引用陳述": st.column_config.TextColumn(width="large"),
@@ -427,14 +447,20 @@ if result is not None:
                     "被引文獻篇名": st.column_config.TextColumn(width="large"),
                 },
             )
-        if bundle is not None:
+        if bundle is not None and TEST_MODE:
             st.download_button(
                 "下載結果表 CSV（含 A／B 空白欄位）", whole_paper_result_csv_bytes(bundle),
                 file_name=result.document_id + "-results.csv", mime="text/csv",
             )
-            if outcome.pairs:
+        if bundle is not None and outcome.pairs:
+            if bundle.ready_pairs:
                 review_controls(bundle, outcome)
+            else:
+                st.download_button("下載待核對清單", rows_to_csv_bytes(
+                    complete_rows([], outcome.pairs, "")), "review.csv")
 
+    if not TEST_MODE:
+        st.stop()
     with st.expander("其他下載（團隊串接與資料核對）"):
         st.caption("以下檔案供團隊串接或人工核對；一般查看結果只需使用上方表格與 CSV。")
         st.download_button("下載 Markdown", result.markdown.encode("utf-8"),

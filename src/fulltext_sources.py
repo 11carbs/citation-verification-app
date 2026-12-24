@@ -878,6 +878,15 @@ class FullTextFetcher:
         label = label or name
         suffix = Path(name).suffix.casefold()
         text_like = (".md", ".markdown", ".txt", ".xml", ".nxml", ".jats", ".html", ".htm")
+        if suffix == ".docx":
+            from src.document_conversion import ConversionError, convert_document
+            try:
+                document = convert_document(data, name)
+            except (ConversionError, ValueError, OSError):
+                return FullTextResult(status=FullTextStatus.CONVERT_FAILED,
+                                      source="manual_upload", url=label, note="無法讀取 .docx，請確認文件完整且未加密")
+            return _converted(document.markdown, "manual_upload", label, "docx",
+                              "手動上傳 DOCX", min_chars=min_chars)
         if suffix in text_like:
             text, problem = _decode_upload(data)
             if problem:

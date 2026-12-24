@@ -127,6 +127,25 @@ def build_result_rows(results: list[dict], variant: str,
     return rows
 
 
+def complete_rows(rows, pairs, method):
+    """Include unmatched and not-yet-run rows in original document order."""
+    index = {row["pair_id"]: row for row in rows}
+    output = []
+    for pair in pairs:
+        ref = pair.reference
+        row = dict(index.get(pair.pair_id, {}))
+        status = ("待人工核對" if pair.match_status != "matched" else
+                  "尚未執行" if not row else row["判斷結果"])
+        row.update({"pair_id": pair.pair_id, "方法": method, "查核狀態": status,
+                    "判斷結果": status, "引用句": pair.claim_text, "原句": pair.claim_text,
+                    "引用標記": pair.citation_marker, "被引文獻": ref.raw_text if ref else "",
+                    "被引文獻篇名": row.get("被引文獻篇名") or (ref.title if ref else ""),
+                    "原因": pair.error_message or row.get("原因") or
+                    ("尚未執行，請續跑" if status == "尚未執行" else "")})
+        output.append(row)
+    return output
+
+
 def filter_rows(rows: list[dict], category: str | None) -> list[dict]:
     if not category:
         return rows

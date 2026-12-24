@@ -111,7 +111,9 @@ class Checkpoint:
             for variant in variants:
                 previous = self.read(key, variant) or {}
                 records.append((*key, variant, canonical(audit_json({
-                    "case": asdict(item.case), "variant": variant, "status": "identity_conflict",
+                    "case": asdict(replace(item.case, claim_text=item.original_claim)
+                                   if item.original_claim and variant in (WEB_JEV, "llm-direct")
+                                   else item.case), "variant": variant, "status": "identity_conflict",
                     "label": None, "error": error, "reference": reference, "q1": q1,
                     "evidence": evidence if variant.startswith("jev-") else None,
                     "decision_basis": None, "evidence_id": None, "model_result": None,
@@ -750,7 +752,10 @@ def export_results(output: Path, inputs: list[InputCase], manifest: dict, checkp
     }
     _write_json(output / "results.json", {
         "schema_version": "stage-two-results.v1", "manifest": manifest, "summary": summary,
-        "cases": [asdict(item.case) for item in inputs], "stages": stages, "results": results, "api_calls": calls,
+        "cases": [{**asdict(item.case), "claim_text": item.original_claim,
+                   "scoped_claim": item.case.claim_text}
+                  if item.original_claim and checkpoint.complete_source else asdict(item.case)
+                  for item in inputs], "stages": stages, "results": results, "api_calls": calls,
     })
     _write_json(output / "evidence.json", {"schema_version": SNAPSHOT_VERSION, "cases": fixed})
     _write_json(output / "prompts.json", prompt_manifest())
