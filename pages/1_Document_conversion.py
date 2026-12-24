@@ -350,6 +350,11 @@ def review_controls(bundle, paper_outcome):
 
 
 st.set_page_config(page_title="未獲來源支持引用偵測系統", layout="wide")
+if not TEST_MODE:
+    st.markdown("[返回引用查核首頁](./)")
+    st.stop()
+st.sidebar.markdown("[返回首頁](./)")
+
 st.title("未獲來源支持引用偵測系統")
 st.caption("進階查核｜先檢查轉檔與配對，再選擇方法、補件或載入保存的 JSON。一般查核請使用首頁。")
 if TEST_MODE and st.toggle("查看新版結果介面示範（假資料）", value=False):

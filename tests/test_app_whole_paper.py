@@ -493,3 +493,31 @@ def test_a_cap_the_user_typed_survives_a_batch_change_but_is_flagged(monkeypatch
 
     assert app.number_input(key="paper_request_cap").value == 30, "蓋掉了使用者自己填的上限"
     assert any("低於" in warning.value for warning in app.warning), "沒有提醒上限太低"
+
+
+def test_public_review_uses_whole_paper_and_keeps_request_limit(tmp_path, monkeypatch):
+    from src import stage_two_web
+
+    monkeypatch.delenv("CITATION_TEST_MODE")
+    calls = []
+
+    def check_request(payload, methods, batch, *args, **kwargs):
+        calls.append((batch, kwargs["request_cap"], kwargs["simulated"]))
+        raise ValueError("測試停止")
+
+    monkeypatch.setattr(stage_two_web, "run_web_review", check_request)
+    app = opened(tmp_path, monkeypatch)
+    assert app.button[0].disabled and len(app.file_uploader) == 1
+    doc = Document()
+    for i in range(6):
+        doc.add_paragraph(f"Training task {i} (Writer, 2024).")
+    doc.add_heading("References", 1)
+    doc.add_paragraph(f"Writer, A. (2024). {TITLE}. https://doi.org/{DOI}")
+    data = BytesIO()
+    doc.save(data)
+    app.file_uploader[0].set_value(("paper.docx", data.getvalue(), "application/octet-stream")).run()
+    assert not app.exception and not app.number_input and not app.checkbox
+    assert not any("JSON" in widget.label for widget in app.file_uploader)
+    next(b for b in app.button if b.label == "開始查核").click().run()
+    assert calls == [(6, 54, False)]
+    assert "測試停止" in texts(app, "error")
