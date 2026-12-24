@@ -1042,7 +1042,16 @@ class FullTextFetcher:
         download = self.downloader.get(url, accept="text/html")
         if download.ok:
             result = self._convert_html(download, url, run, source="arxiv_html")
-            if result.ok:
+            if result.ok and re.search(r"v\d+$", arxiv_id, re.I):
+                # Never count an unversioned redirect or another edition as this version.
+                header = re.search(r"(?im)^arXiv:([^\s]+)\s+\[", result.markdown[:1500])
+                if (download.resolved_url != url
+                        or (header and header[1].casefold() != arxiv_id.casefold())):
+                    run.note("arXiv HTML 的最終網址或正文版次不符，改試指定版本 PDF")
+                else:
+                    run.note("用 arXiv 官方 HTML 版取得全文")
+                    return result
+            elif result.ok:
                 run.note("用 arXiv 官方 HTML 版取得全文")
                 return result
         elif _is_absence(download):

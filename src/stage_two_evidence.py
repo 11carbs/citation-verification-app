@@ -18,7 +18,7 @@ from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
 from xml.etree.ElementTree import ParseError
 
-from src.abstract_sources import doi_value
+from src.abstract_sources import ARXIV_ID, AbstractHTML, abstract_problem, doi_value
 from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
@@ -181,6 +181,7 @@ class LegacyEvidenceProvider:
         self.resolver = resolver
         self.cache = cache
         self._references: dict[tuple, PreparedReference] = {}
+        self._arxiv_abstracts: dict[str, str] = {}
         self._slots: dict[tuple[str, str], int] = {}
         self._fulltext: dict[str, FullTextResult] = {}
 
@@ -271,6 +272,11 @@ class LegacyEvidenceProvider:
         download = self.resolver.fulltext.downloader.get(
             ARXIV_API, {"id_list": reference.arxiv_id}, accept="application/atom+xml",
         )
+        if (self.complete_source and not download.ok and
+                (download.status in (None, 429, 408) or (download.status or 0) >= 500)):
+            # export.arxiv.org can be cooling down while arxiv.org is available.
+            # Never override a returned Atom identity or version conflict.
+            return self._arxiv_record(reference)
         if download.ok:
             try:
                 root = fromstring(download.text)
@@ -294,6 +300,37 @@ class LegacyEvidenceProvider:
                 return replace(reference, identity_status="lookup_failed", note="arXiv 書目紀錄無法解析")
         return replace(reference, identity_status="lookup_failed",
                        note=f"arXiv ID 未取得可核對的篇名（HTTP {download.status}）")
+
+    def _arxiv_record(self, reference: PreparedReference) -> PreparedReference:
+        """Use a versioned official record only when the Atom service is unavailable."""
+        wanted = reference.arxiv_id
+        failure = replace(reference, identity_status="lookup_failed",
+                          note="arXiv 書目 API 暫時不可用，官方書目頁也未能確認篇名及版次")
+        if (not ARXIV_ID.fullmatch(wanted) or not reference.title.strip()
+                or (reference.doi and reference.doi.lower() != "10.48550/arxiv." + _arxiv_work(wanted))):
+            return failure
+        url = "https://arxiv.org/abs/" + wanted
+        download = self.resolver.fulltext.downloader.get(url, accept="text/html")
+        if not download.ok or not download.looks_like_html or download.resolved_url != url:
+            return failure
+        fields = AbstractHTML(download.text).metadata
+        title = " ".join(fields.get("citation_title", "").split())
+        declared = fields.get("citation_arxiv_id", "").strip()
+        version_url = fields.get("og:url", "")
+        version = arxiv_locator(version_url)
+        if (not title or not ARXIV_ID.fullmatch(declared) or not re.search(r"v[1-9]\d*$", version)
+                or version_url.casefold() != "https://arxiv.org/abs/" + version):
+            return failure
+        if any(arxiv_version_relation(key, version) != "matched" for key in (wanted, declared)):
+            return replace(reference, identity_status="identifier_conflict",
+                           note="arXiv 官方書目頁的識別碼或版次與指定文獻不符")
+        if title_similarity(reference.title, title) < TITLE_MATCH:
+            return replace(reference, identity_status="title_disagreement",
+                           note="原書目篇名與 arXiv 官方書目頁衝突")
+        abstract = fields.get("citation_abstract", "").strip()
+        self._arxiv_abstracts[version] = "" if abstract_problem(abstract) else abstract
+        return replace(reference, identity_status="arxiv_id", arxiv_id=version, version=version,
+                       note="arXiv 書目 API 暫時不可用，已由官方書目頁核對識別碼、版次及篇名")
 
     @staticmethod
     def _cache_scope(case: CitationCase, reference: PreparedReference) -> tuple[str, bool]:
@@ -362,6 +399,14 @@ class LegacyEvidenceProvider:
         full_url = full.resolved_url or full.url
         actual_arxiv = arxiv_locator(full_url)
         full_relation = arxiv_version_relation(requested_version or _arxiv_work(meta.arxiv_id), actual_arxiv)
+        # An edition selected via the official record must not be paired with
+        # an unversioned cache entry, redirect, or alternate repository edition.
+        official = self._arxiv_abstracts.get(reference.version)
+        if (reference.version in self._arxiv_abstracts and full.ok and full.source != "manual_upload"
+                and arxiv_version_relation(reference.version, arxiv_locator(full.resolved_url)) != "matched"):
+            notes.append("全文最終網址未能確認官方書目指定版次，改查摘要")
+            full = FullTextResult(FullTextStatus.NO_OPEN_ACCESS)
+            base["fulltext_status"] = "source_version_unverified"
         has_content = full.ok or full.status is FullTextStatus.ABSTRACT_PAGE_ONLY
         problem = _document_problem(meta, case.ref_raw, full) if self.complete_source and full.ok else ""
         if has_content and (full_relation == "conflict" or _identifier_conflicts(meta, extract_reference_metadata(full_url))):
@@ -454,6 +499,14 @@ class LegacyEvidenceProvider:
             if text:
                 retrieval_status = "passage_size_limit"
                 notes.append("全文選段超出模型輸入字數上限，嘗試摘要")
+
+        if (official and reference.identity_status == "arxiv_id" and reference.version == reference.arxiv_id
+                and (not requested_version or requested_version.casefold() == reference.version)):
+            return EvidenceSnapshot(
+                EvidenceBasis.ABSTRACT, official, "arxiv", "https://arxiv.org/abs/" + reference.version,
+                abstract_status="got_abstract", identity_status=linked, acquisition="live_abstract",
+                note="；".join([*notes, "使用已核對版次的 arXiv 官方完整摘要"]), **base,
+            )
 
         ref_number = self._slots.setdefault((case.document_id, case.ref_id), len(self._slots) + 1)
         pair = CitationPair(case.pair_id, case.claim_text, case.citation_marker, ref_number, case.ref_raw)
