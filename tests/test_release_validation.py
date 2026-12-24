@@ -86,3 +86,16 @@ def test_two_author_target_and_abbreviated_group():
 
 def test_author_only_does_not_become_title():
     assert not extract_reference_title("[5] S. A. Smith.", ref_id="ref_n_5")
+
+
+def test_chart_legend_is_not_prose():
+    from types import SimpleNamespace
+    from src.whole_paper import _chart_blocks
+    def block(key, x, y, value):
+        return SimpleNamespace(page=1, block_id=key, bbox=(x,y,x+20,y+9), markdown=value)
+    legend = block("legend", 100, 70, "Baseline [1]\nModel [2]\nProposed")
+    paragraph = block("prose", 100, 80, "Others used a different approach [3].")
+    document = SimpleNamespace(source_format="pdf", blocks=[legend,paragraph])
+    assert not _chart_blocks(document)
+    document.blocks.extend(block(str(i), 45, 50+15*i, str(i)) for i in range(5))
+    assert _chart_blocks(document) == {"legend"}

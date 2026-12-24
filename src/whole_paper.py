@@ -184,6 +184,32 @@ def _lines(document: ConvertedDocument) -> list[_Line]:
     ]
 
 
+def _chart_blocks(document):
+    """Mark small legend blocks surrounded by a vertical run of axis labels."""
+    if document.source_format != "pdf":
+        return set()
+    ticks = {}
+    for block in document.blocks:
+        if block.bbox and re.fullmatch(r"[−-]?\d+(?:[.-]\d+)?", block.markdown.strip()):
+            x, y, right, bottom = block.bbox
+            if right - x <= 32 and bottom - y <= 14:
+                ticks.setdefault(block.page, []).append((x, y))
+    legends = set()
+    for block in document.blocks:
+        if not block.bbox or not re.search(r"\[\d+\]", block.markdown):
+            continue
+        x, y, right, bottom = block.bbox
+        lines = block.markdown.splitlines()
+        if right - x > 145 or len(lines) < 3 or max(map(len, lines)) > 42:
+            continue
+        nearby = [(a, b) for a, b in ticks.get(block.page, ())
+                  if x - 145 < a < x and y - 75 <= b <= bottom + 75]
+        if any(len({round(b) for a, b in nearby if abs(a-axis) < 4}) >= 3
+               for axis, _ in nearby):
+            legends.add(block.block_id)
+    return legends
+
+
 def _table_block_ids(document: ConvertedDocument) -> set[str]:
     """Exclude PDF table cells when overlapping text blocks lead to a caption."""
     excluded = {block.block_id for block in document.blocks if block.locator.endswith("/table")}
@@ -1059,6 +1085,7 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                if _parse_references(lines[start + 1:stop])] if len(headings) > 1 else []
     boundary, region_end = regions[0] if regions else (headings[-1] if headings else len(lines), len(lines))
     table_blocks = _table_block_ids(document)
+    charts = _chart_blocks(document)
     metadata_blocks = {
         line.block_id for line in lines[:boundary]
         if document.source_format == "pdf" and line.page == 1 and line.bbox
@@ -1072,6 +1099,23 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
                 or _APPENDIX_HEADING.fullmatch(line.text.strip())):
             reference_lines = reference_lines[:index]
             break
+    # Column transitions can insert the next column's figure/table between
+    # two complete numbered entries. Require a publication-year terminator,
+    # an intervening grid of numeric cells, and consecutive entry numbers.
+    positions = [(i, int(m["bracket"])) for i, line in enumerate(reference_lines)
+                 if (m := _NUMERIC_REF.match(line.text)) and m["bracket"]]
+    for (left, n), (right, next_n) in reversed(list(zip(positions, positions[1:]))):
+        if next_n != n + 1 or document.source_format != "pdf":
+            continue
+        for i in range(left, right - 1):
+            if not re.search(r"(?:19|20)\d{2}\.$", reference_lines[i].text.strip()):
+                continue
+            gap = reference_lines[i+1:right]
+            if (sum(bool(re.fullmatch(r"[-−]?\d+(?:[.-]\d+)?", line.text.strip()))
+                    for line in gap) >= 4 and any(
+                        line.block_id in table_blocks or _TABLE_CAPTION.match(line.text) for line in gap)):
+                del reference_lines[i+1:right]
+                break
     parsed_references = (_parse_references(reference_lines) if headings else ()) + note_references
     incomplete_references = tuple(
         ref for ref in parsed_references
@@ -1168,9 +1212,13 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
             claim_number += 1
             claim_id = f"claim_{claim_number:04d}"
             claim_locations = _segment_locations(paragraph, start if start >= 0 else None, end)
+            legend = any(loc.block_id in charts for loc in claim_locations)
             for mention in mentions:
                 candidates = [] if mention.unparsed else _candidates(mention, references)
-                if marker_only:
+                if legend:
+                    status, reference, candidate_ids = "unparsed", None, ()
+                    message = "疑似圖例中的編號，缺少正文陳述，請人工核對。"
+                elif marker_only:
                     status, reference, candidate_ids = "unparsed", None, ()
                     message = "引用標記附近沒有可確認的查核陳述。"
                 elif mention.unparsed:
