@@ -15,7 +15,8 @@ from src.complete_source import COMPLETE_SOURCE
 from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.parallel_review import run_cases_concurrently
-from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, title_similarity
+from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, fold_text, title_similarity
+from src.reference_matching import _surname_candidates
 from src.reference_metadata import extract_reference_metadata
 from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
@@ -41,11 +42,13 @@ class UploadEvidenceProvider(LegacyEvidenceProvider):
             return super()._fetch_fulltext(meta, case, reference)
         try:
             uploaded = file.fetch_with(self.resolver.fulltext)
-            if uploaded.ok and (_matches_front_matter(uploaded.markdown, reference) or
-                                (file.name.lower().endswith(".pdf") and
-                                 _matches_front_matter(_identity_page(file, uploaded.markdown), reference))):
-                return replace(uploaded, note=f"手動上傳：{file.name}")
-            reason = "篇名或識別碼無法核對" if uploaded.ok else uploaded.note or uploaded.status.value
+            matched = uploaded.ok and (_front_matter_match(uploaded.markdown, reference) or
+                                       (file.name.lower().endswith(".pdf") and
+                                        _front_matter_match(_identity_page(file, uploaded.markdown), reference)))
+            if matched:
+                how = "" if matched == "identifier" else "（首頁或書目沒有識別碼，以篇名與第一作者核對）"
+                return replace(uploaded, note=f"手動上傳：{file.name}{how}")
+            reason = "篇名、第一作者或識別碼無法核對" if uploaded.ok else uploaded.note or uploaded.status.value
         except (ValueError, OSError, RuntimeError) as error:
             reason = type(error).__name__
         automatic = super()._fetch_fulltext(meta, case, reference)
@@ -66,30 +69,65 @@ def _identity_page(file, markdown):
 
 
 def _matches_front_matter(markdown, reference):
+    return bool(_front_matter_match(markdown, reference))
+
+
+def _names_first_author(byline, reference):
+    """Look for the surname next to the title only, never in body text that merely cites the author."""
+    name = (getattr(reference, "first_author", "") or "").split(",", 1)[0]
+    known = _surname_candidates(name)
+    tokens = [token for token in name.split() if token.strip(".,;()[]\u2019'").casefold() in known]
+    # An organization needs more than its last word: "World Health Organization".
+    wanted = " ".join(tokens[-2:] if len(tokens) > 2 else tokens[-1:])
+    if not wanted:
+        return False
+    for german in (False, True):
+        folded, target = fold_text(byline, german=german), fold_text(wanted, german=german)
+        if target and (re.search(r"(?<!\w)" + re.escape(target) + r"\d*(?!\w)", folded)
+                       or re.search(r"[\u3400-\u9fff]", target) and target in folded):
+            return True
+    return False
+
+
+def _front_matter_match(markdown, reference):
+    """Return how the file was bound: "identifier", "title_author" or "" when it was not.
+
+    A printed identifier that disagrees always rejects the file. Older papers and entries
+    without a DOI print none, so those need the full title and the first author instead.
+    """
     lines = [line.lstrip("# ").strip() for line in markdown.lstrip().splitlines()
              if line.strip() and not line.lstrip().startswith("<!--")]
     if not lines or not reference.title:
-        return False
+        return ""
     front = re.split(r"(?im)^\s*(?:references|bibliography|參考文獻)\s*$",
                      "\n".join(lines)[:8000], maxsplit=1)[0]
-    opening = re.split(r"(?im)^\s*(?:abstract|introduction|摘要)\b", front, maxsplit=1)[0]
-    title_lines = opening.splitlines()[:10]
-    if not any(title_similarity(" ".join(title_lines[i:j]), reference.title) >= .95
-               for i in range(len(title_lines)) for j in range(i+1, min(i+4,len(title_lines))+1)):
-        return False
-    if reference.doi:
-        identifiers = {doi_value(v.rstrip(".,;")) for v in re.findall(
-            r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", front, re.I)}
-        if identifiers != {doi_value(reference.doi)}:
-            return False
+    opening = re.split(r"(?im)^\s*(?:(?:\d+|[IVX]+)[.)]?\s+)?(?:abstract|a b s t r a c t|introduction|summary|摘要|緒論|前言)\b",
+                       front, maxsplit=1)[0]
+    title_lines = opening.splitlines()
+    span = next(((i, j) for i in range(min(10, len(title_lines))) for j in range(i+1, min(i+4, 10, len(title_lines))+1)
+                 if title_similarity(" ".join(title_lines[i:j]), reference.title) >= .95), None)
+    if span is None:
+        return ""
+    byline = "\n".join(title_lines[:span[0]]) + "\n" + "\n".join(title_lines[span[1]:])[:400]
+    dois = {doi_value(v.rstrip(".,;")) for v in re.findall(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", front, re.I)}
     identity = extract_reference_metadata(front)
-    if reference.doi and doi_value(identity.doi) != doi_value(reference.doi):
-        return False
+    locator = identity.arxiv_id or arxiv_locator(identity.url)
+    if reference.doi and dois and dois != {doi_value(reference.doi)}:
+        return ""
     if reference.arxiv_id:
-        locator = identity.arxiv_id or arxiv_locator(identity.url)
-        if arxiv_version_relation(reference.arxiv_id, locator) != "matched":
-            return False
-    return bool(reference.doi or reference.arxiv_id)
+        if locator and arxiv_version_relation(reference.arxiv_id, locator) != "matched":
+            return ""
+        # A journal DOI on the page means another edition than the cited preprint.
+        if not locator and not reference.doi and any(not doi.startswith("10.48550/") for doi in dois):
+            return ""
+    elif reference.doi and not dois:
+        # The automatic route does not equate a preprint with the published version either.
+        heading = extract_reference_metadata(opening[:3000])
+        if heading.arxiv_id or arxiv_locator(heading.url):
+            return ""
+    if reference.doi and dois or reference.arxiv_id and locator:
+        return "identifier"
+    return "title_author" if _names_first_author(byline, reference) else ""
 
 
 def run_web_review(bundle, variants, limit, output_root, config, *, simulated, upload=None,
@@ -121,15 +159,35 @@ def run_web_review(bundle, variants, limit, output_root, config, *, simulated, u
                             retry_direct_errors=retry_direct_errors)
 
 
+def _latest_batch(root, output, manifest):
+    """Find the newest batch that differs only in its supplements, and the refs whose file changed."""
+    def without_uploads(value):
+        return {**value, "settings": {**value.get("settings", {}), "manual_upload": []}}
+
+    wanted = fingerprint(without_uploads(manifest))
+    current = {row[0]: row[1:] for row in manifest["settings"]["manual_upload"]}
+    candidates = [path for path in root.glob("*/checkpoint.sqlite3") if path.parent != output]
+    for path in sorted(candidates, key=lambda p: p.stat().st_mtime_ns, reverse=True):
+        try:
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT spec FROM run WHERE id=1").fetchone()
+                if not row or not db.execute("SELECT 1 FROM records LIMIT 1").fetchone():
+                    continue
+            previous = json.loads(row[0])
+            if fingerprint(without_uploads(previous)) != wanted:
+                continue
+            before = {row[0]: row[1:] for row in previous["settings"]["manual_upload"]}
+        except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError):
+            continue
+        return path, {key for key in before.keys() | current.keys() if before.get(key) != current.get(key)}
+    return None, set()
+
+
 def run_review_items(selected, variants, limit, output_root, config, *, simulated, upload=None,
                      retry_errors=False, progress=None, request_cap=None, fulltext_cache=True,
                      workers=1, direct_cache=None, retry_direct_errors=None):
-    manual = []
-    if isinstance(upload, dict):
-        manual = [(key, f.name, sha256(f.data).hexdigest()) for key, f in sorted(upload.items())]
-    elif upload:
-        ref_id, file = upload
-        manual = [ref_id, file.name, sha256(file.data).hexdigest()]
+    upload = dict(upload) if isinstance(upload, dict) else dict([upload]) if upload else {}
+    manual = [[key, f.name, sha256(f.data).hexdigest()] for key, f in sorted(upload.items())]
     manifest = make_manifest(selected, tuple(variants), seed=0, documents=None, per_document=limit,
                              jev_model=DEFAULT_MODEL, llm_model=DEFAULT_METHOD_B_MODEL, simulated=simulated,
                              settings={"execution_mode": "shared", "entrypoint": "local_whole_paper",
@@ -185,13 +243,11 @@ def run_review_items(selected, variants, limit, output_root, config, *, simulate
             raise ValueError("無法寫入本機查核進度。請確認資料夾權限及路徑長度。") from error
         cache_path = Path(direct_cache) if direct_cache else Path(output_root) / "direct-requests.sqlite3"
         with closing(Checkpoint(output, manifest, direct_cache=cache_path)) as checkpoint:
-            if upload and not checkpoint.saved_steps():
+            if not checkpoint.saved_steps():
                 # Same document, code, settings, session and batch only. Never
                 # seed a server checkpoint from a user-supplied replay file.
-                base = {**manifest, "settings": {**manifest["settings"], "manual_upload": []}}
-                prior = Path(output_root) / fingerprint(base)[:24] / "checkpoint.sqlite3"
-                changed = set(upload) if isinstance(upload, dict) else {upload[0]}
-                if prior.is_file():
+                prior, changed = _latest_batch(Path(output_root), output, manifest)
+                if prior is not None:
                     with closing(sqlite3.connect(prior.resolve().as_uri() + "?mode=ro", uri=True)) as db:
                         db.execute("BEGIN")
                         for item in selected:

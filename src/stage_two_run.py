@@ -29,6 +29,29 @@ from src.stage_two_inputs import (
 from src.stage_two_models import BudgetExhausted, VARIANTS, WEB_GPT, WEB_JEV, prompt_manifest
 
 
+_TRANSIENT_REFERENCE = frozenset({"internal_error", "lookup_failed", "network_error", "http_error"})
+_TRANSIENT_FULLTEXT = frozenset({"internal_error", "fetch_failed"})
+
+
+def _transient_reference(reference: dict | None) -> bool:
+    return (reference or {}).get("identity_status") in _TRANSIENT_REFERENCE
+
+
+def _transient_evidence(evidence: dict | None) -> bool:
+    evidence = evidence or {}
+    return bool(evidence.get("basis") == EvidenceBasis.UNAVAILABLE and (
+        evidence.get("fulltext_status") in _TRANSIENT_FULLTEXT
+        or evidence.get("abstract_status") == "lookup_failed"))
+
+
+def _retryable(record: dict) -> bool:
+    """失敗來自連線、限流或服務故障，再查一次可能有結果；「確定沒有來源」不算。"""
+    if record["status"] in {"api_error", "retrieval_error"}:
+        return True
+    return (record["status"] in {"unverifiable", "snapshot_unverified", "missing_title", "source_input_limit"}
+            and (_transient_reference(record.get("reference")) or _transient_evidence(record.get("evidence"))))
+
+
 class Checkpoint:
     """進度檔。同時處理多筆配對時，所有讀寫都走同一把鎖。
 
@@ -86,6 +109,29 @@ class Checkpoint:
                 self.db.execute("INSERT OR IGNORE INTO calls VALUES (?, ?)", (audit["trace_id"], canonical({
                     "document_id": key[0], "pair_id": key[1], "step": step, **audit,
                 })))
+
+    def discard_transient_sources(self, key: tuple[str, str]) -> None:
+        """Forget only failed lookups before a retry; keep the old attempt for audit."""
+        with self._lock:
+            reference = self.read(key, "reference")
+            evidence = self.read(key, "evidence")
+            abstract = self.read(key, "source-length-abstract")
+            stale = {}
+            if reference and _transient_reference(reference.get("reference")):
+                # Evidence is bound to the reference version, so it has to be fetched again too.
+                stale.update(reference=reference, evidence=evidence)
+                stale["source-length-abstract"] = abstract
+            if evidence and _transient_evidence(evidence.get("evidence")):
+                stale["evidence"] = evidence
+            if _transient_evidence(abstract):
+                stale["source-length-abstract"] = abstract
+            with self.db:
+                for step, data in stale.items():
+                    if data is None:
+                        continue
+                    self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)",
+                                    (*key, "superseded:" + step, canonical(data)))
+                    self.db.execute("DELETE FROM records WHERE document=? AND pair=? AND step=?", (*key, step))
 
     def add_session(self, seconds: float, reused_steps: int = 0) -> None:
         with self._lock, self.db:
@@ -223,7 +269,7 @@ class StageTwoRunner:
         for variant in variants:
             cached = self.checkpoint.read(case.key, variant)
             if (cached is None or cached["status"] == "q1_stopped"
-                    or (self.retry_api_errors and cached["status"] == "api_error")
+                    or (self.retry_api_errors and _retryable(cached))
                     or (variant == WEB_GPT and self.checkpoint.retry_direct_errors
                         and cached["status"] == "api_error" and "結果不明" not in cached.get("error", ""))):
                 pending.append(variant)
@@ -238,6 +284,10 @@ class StageTwoRunner:
                 self._record(item, variant, status="input_limit", error="原始引用句超過可驗證字數上限")
             return
 
+        # A completed method was judged on the stored source. Keep it, so both methods still share one input.
+        if self.retry_api_errors and not any(
+                (self.checkpoint.read(case.key, variant) or {}).get("status") == "completed" for variant in variants):
+            self.checkpoint.discard_transient_sources(case.key)
         reference = self._reference(item)
         if self._hold_if_conflicted(item, variants):
             return
@@ -461,7 +511,8 @@ class StageTwoRunner:
         return self.checkpoint.simulated or (
             evidence.identity_status == "linked_to_checked_reference"
             and (reference.identity_state == "checked"
-                 or (reference.identity_status == "low_score" and evidence.source in {"openalex", "organization_pdf"}))
+                 or (reference.identity_status == "low_score" and evidence.source in {"openalex", "organization_pdf"})
+                 or (reference.identity_state != "conflict" and evidence.source == "manual_upload"))
             and evidence.source_identity == reference.source_identity
             and evidence.source_version == reference.version
             and bool(evidence.text.strip())
@@ -612,9 +663,11 @@ class StageTwoRunner:
         # Preserve the original Crossref attempt in the preparation checkpoint.
         # Only the result using this independently checked source is upgraded.
         if (self.checkpoint.complete_source and variant in ("jev-v1", WEB_JEV, WEB_GPT) and reference
-                and reference.identity_status == "low_score" and evidence
+                and evidence and (reference.identity_status == "low_score"
+                                  or (evidence.source == "manual_upload"
+                                      and reference.identity_state in {"check_failed", "unchecked"}))
                 and evidence.identity_status == "linked_to_checked_reference"
-                and evidence.source in {"openalex", "organization_pdf"}
+                and evidence.source in {"openalex", "organization_pdf", "manual_upload"}
                 and evidence.text and evidence.source_identity == reference.source_identity):
             reference = replace(reference, identity_status="verified",
                                 note=f"{reference.note}；已由 {evidence.source} 獨立核對")

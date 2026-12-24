@@ -82,6 +82,8 @@ def initialize_state() -> None:
     st.session_state.setdefault("paper_review", None)
     st.session_state.setdefault("pasted_review", None)
     st.session_state.setdefault("paper_original_claims", {})
+    st.session_state.setdefault("paper_uploads", {})
+    st.session_state.setdefault("paper_upload_round", 0)
 
 
 def clear_form() -> None:
@@ -104,6 +106,25 @@ def clear_form() -> None:
     st.session_state.paper_review = None
     st.session_state.pasted_review = None
     st.session_state.paper_original_claims = {}
+    st.session_state.paper_uploads = {}
+
+
+def keep_supplement(ref_id, key) -> None:
+    """補件跟著書目累積。切換到另一筆書目時，前一筆的檔案仍要一起送查。"""
+    file = st.session_state.get(key)
+    uploads = dict(st.session_state.paper_uploads)
+    if file is None:
+        uploads.pop(ref_id, None)
+    else:
+        uploads[ref_id] = ManualUpload(file.name, file.getvalue())
+    st.session_state.paper_uploads = uploads
+
+
+def drop_supplement(ref_id) -> None:
+    st.session_state.paper_uploads = {
+        key: file for key, file in st.session_state.paper_uploads.items() if key != ref_id}
+    # 換 key 讓上傳框清空，否則畫面還掛著一個已經不會使用的檔案。
+    st.session_state.paper_upload_round += 1
 
 
 def read_api_key(name: str) -> str:
@@ -217,6 +238,7 @@ def _store_paper(name, file_id, outcome, bundle, error) -> None:
     st.session_state.paper_extraction = outcome
     st.session_state.paper_bundle = bundle
     st.session_state.paper_error = error
+    st.session_state.paper_uploads = {}
     # 換了論文就不可以留著上一篇的查核結果，否則結果區會把別篇的配對當成這一篇的。
     st.session_state.paper_review = None
 
@@ -330,6 +352,8 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
             paper_review_folder(), config, simulated=simulated, upload=upload, request_cap=request_cap,
             workers=workers, direct_cache=direct_cache_path(st.session_state, {}),
             retry_direct_errors=st.session_state.get("retry_direct_errors", False),
+            # 使用者再按一次就是要重試暫時性失敗；已完成的判斷不會重跑。
+            retry_errors=not TEST_MODE or st.session_state.get("retry_direct_errors", False),
             progress=show_progress,
         )
     finally:
@@ -492,6 +516,7 @@ with st.expander("更換論文、補傳全文或重新查核") if _completed els
         st.session_state.paper_extraction = None
         st.session_state.paper_bundle = None
         st.session_state.paper_error = ""
+        st.session_state.paper_uploads = {}
         st.session_state.paper_review = None
     if _completed and st.session_state.paper_review is None:
         st.rerun()
@@ -508,14 +533,21 @@ with st.expander("更換論文、補傳全文或重新查核") if _completed els
         refs = {p.reference.ref_id: p.reference.raw_text for p in current.ready_pairs}
         if refs:
             with st.expander("② 補傳指定被引文獻全文（選填）" if TEST_MODE else "進階操作 · 補傳被引文獻全文"):
-                st.caption("請選書目再上傳。核對篇名及 DOI 或 arXiv 編號後使用，未通過會改查公開來源。")
+                st.caption("請選書目再上傳。可逐筆補傳多篇。以篇名加 DOI 或 arXiv 編號核對；沒有編號時改核對篇名與第一作者。未通過會改查公開來源。")
                 binding = str(st.session_state.paper_file_id)
                 selected = st.selectbox("被引文獻對應書目", list(refs), format_func=refs.get,
                                         key="binding_" + binding)
-                attachment = st.file_uploader("被引文獻全文" if TEST_MODE else "被引文獻全文（PDF、DOCX 或 TXT，最多 30 MB）", type=["pdf", "docx", "txt"],
-                                              key=f"source_{binding}_{selected}", max_upload_size=30)
-                if attachment:
-                    paper_upload = (selected, ManualUpload(attachment.name, attachment.getvalue()))
+                st.file_uploader("被引文獻全文" if TEST_MODE else "被引文獻全文（PDF、DOCX 或 TXT，最多 30 MB）", type=["pdf", "docx", "txt"],
+                                              key=(source_key := f"source_{binding}_{selected}_"
+                                                   f"{st.session_state.paper_upload_round}"),
+                                              on_change=keep_supplement, args=(selected, source_key),
+                                              max_upload_size=30)
+                paper_upload = {key: file for key, file in st.session_state.paper_uploads.items() if key in refs}
+                for key, file in paper_upload.items():
+                    name_column, remove_column = st.columns([5, 1])
+                    name_column.text(f"已加入：{file.name} → {refs[key][:80]}")
+                    remove_column.button("移除", key=f"drop_{binding}_{key}", on_click=drop_supplement, args=(key,))
+                if paper_upload:
                     st.info("查核時會重新核對指定文獻，結果會標示是否採用補件。")
             if TEST_MODE:
                 with st.expander("載入已保存的查核結果"):

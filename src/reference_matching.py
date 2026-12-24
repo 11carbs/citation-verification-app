@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_title, title_similarity
+from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, title_similarity
 from src.reference_metadata import ReferenceMetadata
 
 
@@ -125,6 +125,7 @@ class MatchDecision:
     score: float = 0.0
     candidate_title: str = ""   # 沒通過驗證時也留著，給人看為什麼被拒絕
     note: str = ""
+    main_title: str = ""        # 書籍與會議論文的主標題；期刊沒有 DOI 時省略副標題不足以確認身分
 
     @property
     def confirmed(self) -> bool:
@@ -234,7 +235,9 @@ def match_reference(
     candidate_title = crossref_title(item)
     score = float(item.get("score") or 0.0)
     doi = str(item.get("doi") or item.get("DOI") or "").lower()
-    base = MatchDecision(candidate_title=candidate_title, score=score, doi=doi)
+    base = MatchDecision(candidate_title=candidate_title, score=score, doi=doi,
+                         main_title="" if str(item.get("type") or "").casefold() == "journal-article"
+                         else crossref_main_title(item))
 
     # 型別先篩，再看分數：審稿回覆這類附屬紀錄的作者、年份、篇名都跟正篇一樣，
     # 分數還可能是全場最高，分數與作者核對都擋不住它
@@ -291,5 +294,5 @@ def match_reference(
         note += f"；與本機解析的篇名不同（本機：{meta.title[:60]}）"
     return MatchDecision(
         status=MatchStatus.CONFIRMED, title=candidate_title, doi=doi,
-        score=score, candidate_title=candidate_title, note=note,
+        score=score, candidate_title=candidate_title, note=note, main_title=base.main_title,
     )
