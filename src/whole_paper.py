@@ -1025,7 +1025,12 @@ def citation_target(case) -> int | str | None:
             return number if number in numbers else None
         return next(iter(numbers)) if len(numbers) == 1 else None
     reference = ReferenceCandidate(case.ref_id, case.ref_raw, authors=tuple(case.authors), year=case.year)
-    targets = {m.author_marker for m in mentions if m.author_marker and _candidates(m, (reference,))}
+    candidates = [m for m in mentions if m.author_marker and _candidates(m, (reference,))]
+    # In a group containing both "A & B" and "A et al." for the same
+    # year, match the explicit two-author byline before the abbreviated one.
+    if len(reference.authors) == 2 and any(m.author_form == "two" for m in candidates):
+        candidates = [m for m in candidates if m.author_form == "two"]
+    targets = {m.author_marker for m in candidates}
     return next(iter(targets)) if len(targets) == 1 else None
 
 

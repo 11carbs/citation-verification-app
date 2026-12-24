@@ -70,22 +70,24 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
             text, re.I,
         ):
             return _clean(website[1])
-        # In initial-first bibliographies the last initial is followed by a
-        # surname, not a title. Consume whole authors before seeking the venue.
-        if re.match(r"^(?:[A-ZÀ-Þ]\.\s*)+[A-ZÀ-Þ]", text):
-            split = re.search(r"(?<=[^\W\d_][^\W\d_])\.\s+(?=[^\d\s])", text)
-            if split and not re.search(r"\b(?:Jr|Sr)\.$", text[:split.end()].strip()) and not re.search(r",\s*(?:19|20)\d{2}", text[:split.start()]):
-                part = text[split.end():].split(". ", 1)[0]
-                if len(part) >= 4 and not re.match(r"(?:https?://|doi:)", part, re.I):
-                    return _clean(part)
-                return ""
         if book := re.fullmatch(
             r"[^,]+,\s*([^,]{5,}),\s*[^,]+,\s*(?:18|19|20)\d{2}\.?", text,
         ):
             return _clean(book[1])
+        # An initial followed by a family name is not a title boundary.
+        if re.match(r"^(?:[A-ZÀ-Þ]\.\s*)+[A-ZÀ-Þ]", text):
+            split = re.search(r"(?<=[^\W\d_][^\W\d_])\.\s+(?!\d{4}\b)(?=\S)", text)
+            if not split:
+                return ""
+            byline = text[:split.start()]
+            if (re.search(r",\s*(?:19|20)\d{2}", byline)
+                    or re.search(r"\b(?:Jr|Sr)$", byline)
+                    or re.search(r",\s+(?!(?:and\s+)?[A-ZÀ-Þ]\.|and\s+|et al\b|Jr\.|Sr\.)", byline)):
+                return ""
+            start = split.end()
         # Do this before the author-year fallback: a Vancouver reference can
         # end with "2005. https://...", which is not its title.
-        if match := _BYLINE_END.search(text):
+        if start is None and (match := _BYLINE_END.search(text)):
             start = match.end()
     elif apa:
         start = apa.end()
