@@ -502,8 +502,9 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
             return stub.open(request, timeout=timeout)
         messages = json.loads(request.data)["messages"]
         given = json.loads(messages[1]["content"])
-        assert given == {"claim": PAIR.claim_text, "title": TITLE.title, "reference_number": PAIR.ref_number}
         b_requests.append(given)
+        assert given == stub.states[1]
+        assert "title" not in given
         result = {"classification": "F"}
         return BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result)}}]}).encode())
 
@@ -538,15 +539,22 @@ def test_streamlit_connects_jev_to_real_lookup_adapter_with_stubbed_http(
     else:
         assert row["status"] == "unverifiable"
         assert row["model_result"] is None
-    assert direct["model_result"]["native_label"] == "F" and "score" not in direct["model_result"]
-    assert direct["label"] == "unsupported"
-    assert direct["status"] == "completed"
-    assert len(b_requests) == 1
+    assert direct["variant"] == "gpt-source-tfu"
+    if provider:
+        assert b_requests == [stub.states[1]]
+        assert direct["model_result"]["native_label"] == "F" and "score" not in direct["model_result"]
+        assert direct["label"] == "unsupported"
+        assert direct["status"] == "completed"
+        for key in ("input_sha256", "source_sha256"):
+            assert row["model_result"][key] == direct["model_result"][key]
+    else:
+        assert direct["status"] == "unverifiable" and direct["model_result"] is None
+        assert not b_requests
     assert len(app.get("download_button")) == 1
 
     app.toggle[0].set_value(True).run()
     assert stub.events == sequence
-    assert len(b_requests) == 1
+    assert len(b_requests) == int(bool(provider))
     # 按內容找，不要按索引：畫面上還有別的 st.info（例如手動上傳區的提醒）。
     assert any("使用 Jev" in item.value for item in app.info)
 

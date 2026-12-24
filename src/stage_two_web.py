@@ -21,7 +21,7 @@ from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
 from src.stage_two_inputs import CitationCase, InputCase, _from_batch, arxiv_locator, arxiv_version_relation, fingerprint
 from src.schemas import ReferenceMatchStatus
-from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels, WEB_JEV, prompt_manifest
+from src.stage_two_models import BudgetExhausted, OpenRouterTransport, StageTwoModels, WEB_GPT, WEB_JEV, prompt_manifest
 from src.stage_two_run import Checkpoint, StageTwoRunner, cost_summary, export_results, make_manifest
 
 
@@ -258,7 +258,7 @@ def run_pasted_review_items(pairs, output_root, config, *, simulated, uploads, d
              for item, p in zip(pasted_items(pairs), pairs)]
     files = {item.case.ref_id: uploads[p.ref_number] for item, p in zip(items, pairs)
              if p.ref_number in uploads}
-    result, _ = run_review_items(items, (WEB_JEV, "llm-direct"), len(items), output_root, config,
+    result, _ = run_review_items(items, (WEB_JEV, WEB_GPT), len(items), output_root, config,
                                  simulated=simulated, upload=files, direct_cache=direct_cache,
                                  retry_direct_errors=retry_direct_errors)
     return result
@@ -312,7 +312,7 @@ def checked_replay(raw, bundle):
         variant = row.get("variant")
         match = expected[key]
         version = (payload.get("manifest") or {}).get("prompt_versions", {}).get("llm-direct")
-        if variant == WEB_JEV or (variant == "llm-direct" and (
+        if variant in (WEB_JEV, WEB_GPT) or (variant == "llm-direct" and (
                 version == fingerprint(prompt_manifest()["llm-direct"]) or
                 (row.get("model_result") or {}).get("classification_scheme") == "direct_tfu")):
             originals = {p["pair_id"]: p["claim_text"] for p in bundle["ready_pairs"]}
@@ -324,10 +324,10 @@ def checked_replay(raw, bundle):
                 case["claim_text"] = original
             match = replace(match, claim_text=original)
         model_input = (row.get("model_result") or {}).get("input")
-        if (variant == WEB_JEV or (row.get("model_result") or {}).get("classification_scheme") == "direct_tfu") and model_input:
+        if (variant in (WEB_JEV, WEB_GPT) or (row.get("model_result") or {}).get("classification_scheme") == "direct_tfu") and model_input:
             if not isinstance(model_input, dict) or model_input.get("claim") != match.claim_text:
                 raise ValueError("模型輸入的引用句與原始論文不符。")
-            if variant == WEB_JEV and model_input.get("evidence") != (row.get("evidence") or {}).get("text"):
+            if variant in (WEB_JEV, WEB_GPT) and model_input.get("evidence") != (row.get("evidence") or {}).get("text"):
                 raise ValueError("模型輸入與保存的來源文字不同。")
         if any(case.get(field) != getattr(match, field) for field in ("claim_text", "ref_id", "ref_raw")):
             raise ValueError("結果的原始引用句或書目與上傳論文不符。")
@@ -335,6 +335,24 @@ def checked_replay(raw, bundle):
             raise ValueError("結果出現同一配對及方法的重複列。")
         seen.add((key, variant))
         selected.append(row)
+    if WEB_GPT in (payload.get("manifest") or {}).get("variants", []) or any(
+            row["variant"] == WEB_GPT for row in selected):
+        versions = payload["manifest"].get("prompt_versions", {})
+        shared = {}
+        for row in selected:
+            variant = row["variant"]
+            if variant not in (WEB_JEV, WEB_GPT) or versions.get(variant) != fingerprint(prompt_manifest()[variant]):
+                raise ValueError("共同來源查核版本不符")
+            model = row.get("model_result") or {}
+            state = model.get("input")
+            if not state and row.get("status") != "completed":
+                continue
+            if (not state or not state.get("evidence") or fingerprint(state) != model.get("input_sha256")
+                    or sha256(state["evidence"].encode()).hexdigest() != model.get("source_sha256")):
+                raise ValueError("共同來源查核輸入指紋不符")
+            pair = row["case"]["document_id"], row["case"]["pair_id"]
+            if shared.setdefault(pair, state) != state:
+                raise ValueError("兩種方法使用的來源或引用不同")
     if not selected:
         raise ValueError("這份結果與目前論文沒有可識別的相同配對。")
     calls = [call for call in payload["api_calls"] if (call.get("document_id"), call.get("pair_id")) in expected]

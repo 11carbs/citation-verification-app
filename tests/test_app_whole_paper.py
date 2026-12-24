@@ -229,11 +229,21 @@ def test_references_found_but_nothing_paired_says_so_instead_of_blaming_the_file
     assert not any("未擷取到參考文獻" in text for text in warnings)
 
 
-def test_method_b_displays_its_title_based_classification(tmp_path, monkeypatch):
+def mock_verified_abstract(monkeypatch):
+    from scripts.stage_two import OfflineProvider
+    from src.stage_two_inputs import EvidenceSnapshot
+    from src.schemas import EvidenceBasis
+
+    monkeypatch.setattr(OfflineProvider, "retrieve",
+                        lambda *args: EvidenceSnapshot(EvidenceBasis.ABSTRACT, "Complete test abstract."))
+
+
+def test_method_b_displays_its_source_based_classification(tmp_path, monkeypatch):
+    mock_verified_abstract(monkeypatch)
     app = uploaded(tmp_path, monkeypatch)
     start_button(app).click().run()
 
-    next(radio for radio in app.radio if radio.label == "判斷方法").set_value("llm-direct").run()
+    next(radio for radio in app.radio if radio.label == "判斷方法").set_value("gpt-source-tfu").run()
 
     assert not app.exception
     assert any("分類：U" in text for text in texts(app, "markdown"))
@@ -390,6 +400,7 @@ def multi_citation_pdf():
 
 
 def test_both_methods_receive_original_sentence_and_target(tmp_path, monkeypatch):
+    mock_verified_abstract(monkeypatch)
     app = opened(tmp_path, monkeypatch)
     paper_uploader(app).set_value(("multi.pdf", multi_citation_pdf(), "application/pdf")).run()
     assert not app.exception
@@ -401,7 +412,7 @@ def test_both_methods_receive_original_sentence_and_target(tmp_path, monkeypatch
     for row in app.session_state["paper_review"]["results"]:
         original = originals[row["case"]["pair_id"]]
         assert row["case"]["claim_text"] == original
-        if row["variant"] == "llm-direct":
+        if row["variant"] == "gpt-source-tfu":
             assert row["model_result"]["input"]["claim"] == original
             assert row["model_result"]["input"]["reference_number"] == row["case"]["citation_marker"].strip("()")
 
@@ -437,7 +448,7 @@ def test_the_original_sentence_is_shown_for_both_methods(tmp_path, monkeypatch):
     rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
     assert rows and all(row["引用句"] == originals[row["pair_id"]] for row in rows)
     assert "分數" not in rows[0]
-    app.radio(key="paper_method").set_value("llm-direct").run()
+    app.radio(key="paper_method").set_value("gpt-source-tfu").run()
     rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
     assert rows and all(row["原句"] == originals[row["pair_id"]] for row in rows)
     assert all(row["引用句"] == row["原句"] for row in rows)

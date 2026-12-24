@@ -29,6 +29,8 @@ from src.stage_two_inputs import audit_json
 
 VARIANTS = ("jev-v1", "jev-v2", "jev-v3", "llm-direct")
 WEB_JEV = "jev-tfu"
+WEB_GPT = "gpt-source-tfu"
+GPT_SOURCE_VERSION = "gpt-source-v3-scope-2"
 TFU_LABELS = {"T": "supported", "F": "unsupported", "U": "uncertain"}
 SCOPE_RULE = ("The reference_number field identifies the target in the original sentence: "
               "a citation number or an author-year marker. Use it only to identify attribution, "
@@ -130,6 +132,8 @@ def prompt_manifest() -> dict:
     return {
         "jev-q1": _TITLE_QUESTION,
         WEB_JEV: TFU_QUESTION,
+        WEB_GPT: {"version": GPT_SOURCE_VERSION, "instructions": chat_instructions(TFU_QUESTION),
+                  "response_format": DIRECT_FORMAT},
         "jev-v1": _SUPPORT_WITH_SOURCE_IDENTITY,
         "jev-v2": QUESTION_V2,
         "jev-v3": QUESTION_V3,
@@ -395,6 +399,10 @@ class StageTwoModels:
             "messages": [{"role": "system", "content": instructions},
                          {"role": "user", "content": json.dumps(state, ensure_ascii=False)}],
         }
+
+    def gpt_source(self, state):
+        # Same V3 instructions and JSON schema as experiment C.
+        return self.classify_chat(state, chat_instructions(TFU_QUESTION), GPT_SOURCE_VERSION)
 
     def llm(self, claim: str, title: str, ref_number=None) -> dict:
         state = {"claim": claim, "title": title}

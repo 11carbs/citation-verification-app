@@ -89,6 +89,8 @@ def entry(row):
             more += f'<div><b>{key}</b>{text(row[key])}</div>'
     if row.get("來源文字"):
         more += f'<b>查核使用的{text(basis)}</b><pre tabindex="0">{text(row["來源文字"])}</pre>'
+    if "全文超過" in row.get("來源處理", ""):
+        more += f'<div>{text(row["來源處理"])}</div>'
     reason = f'<div class="why">{text(row["原因"])}</div>' if row.get("原因") else ""
     return f"""<details class="ref"><summary>
     <span class="title"><span class="target">{text(marker)}</span>{text(title)}{reason}</span>

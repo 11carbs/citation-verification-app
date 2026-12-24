@@ -333,11 +333,12 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
         model = row.get("model_result") or {}
         score = model.get("score")
         scheme = model.get("classification_scheme") or ""
-        if variant == "jev-tfu":
+        if variant in ("jev-tfu", "gpt-source-tfu"):
+            expected_scheme = "choice_tfu" if variant == "jev-tfu" else "direct_tfu"
             labels = {"T": "支持", "F": "不支持", "U": "資訊不足"}
             native = model.get("native_label")
             evidence = row.get("evidence") or {}
-            if (status == "completed" and basis in _EVIDENCE and scheme == "choice_tfu"
+            if (status == "completed" and basis in _EVIDENCE and scheme == expected_scheme
                     and native in labels and (simulated or evidence.get("identity_status") == "linked_to_checked_reference")):
                 outcomes[pair_id] = PairOutcome(pair_id, labels[native], native, None, scheme, basis, "", status)
             else:
@@ -352,7 +353,7 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
                     elif evidence.get("abstract_status") == "no_abstract":
                         reason = "未取得全文，書目資料庫沒有可用摘要"
                 if status == "api_error":
-                    stage = "內容判斷" if (row.get("q1") or {}).get("status") == "completed" else "篇名判斷"
+                    stage = "內容判斷" if model or (row.get("q1") or {}).get("status") == "completed" else "篇名判斷"
                     reason = stage + "失敗：" + (row.get("error") or "模型回應異常")
                 outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, reason=reason, status=status)
             continue

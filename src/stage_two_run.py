@@ -26,7 +26,7 @@ from src.stage_two_inputs import (
     CONFLICT_STATUSES, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_TITLE_CHARS, SNAPSHOT_VERSION, EvidenceSnapshot, InputCase,
     PreparedReference, audit_json, canonical, fingerprint, snapshot_binding,
 )
-from src.stage_two_models import BudgetExhausted, VARIANTS, WEB_JEV, prompt_manifest
+from src.stage_two_models import BudgetExhausted, VARIANTS, WEB_GPT, WEB_JEV, prompt_manifest
 
 
 class Checkpoint:
@@ -38,6 +38,7 @@ class Checkpoint:
     """
 
     def __init__(self, output: Path, manifest: dict, *, direct_cache: Path | None = None) -> None:
+        self.shared_source = WEB_GPT in manifest.get("variants", ())
         self.simulated = bool(manifest.get("simulated"))
         self.retry_direct_errors = None
         self.direct_origin = fingerprint(str(output.resolve()))
@@ -112,10 +113,10 @@ class Checkpoint:
                 previous = self.read(key, variant) or {}
                 records.append((*key, variant, canonical(audit_json({
                     "case": asdict(replace(item.case, claim_text=item.original_claim)
-                                   if item.original_claim and variant in (WEB_JEV, "llm-direct")
+                                   if item.original_claim and variant in (WEB_JEV, WEB_GPT, "llm-direct")
                                    else item.case), "variant": variant, "status": "identity_conflict",
                     "label": None, "error": error, "reference": reference, "q1": q1,
-                    "evidence": evidence if variant.startswith("jev-") else None,
+                    "evidence": evidence if variant.startswith("jev-") or variant == WEB_GPT else None,
                     "decision_basis": None, "evidence_id": None, "model_result": None,
                     "superseded_model_result": previous.get("model_result") or previous.get("superseded_model_result"),
                 }))))
@@ -162,9 +163,11 @@ def _runtime() -> dict:
 def make_manifest(inputs: list[InputCase], variants: tuple[str, ...], *,
                   seed: int, documents: int | None, per_document: int | None,
                   jev_model: str, llm_model: str, simulated: bool, settings: dict | None = None) -> dict:
-    if not inputs or not variants or len(set(variants)) != len(variants) or any(v not in (*VARIANTS, WEB_JEV) for v in variants):
+    if not inputs or not variants or len(set(variants)) != len(variants) or any(v not in (*VARIANTS, WEB_JEV, WEB_GPT) for v in variants):
         raise ValueError("請提供有效輸入與不重複的實驗版本。")
     complete_source = (settings or {}).get("source_input") == COMPLETE_SOURCE
+    if WEB_GPT in variants and set(variants) != {WEB_JEV, WEB_GPT}:
+        raise ValueError("共同來源模式須同時選擇 JEV 與 GPT 文獻查核")
     if WEB_JEV in variants and not complete_source:
         raise ValueError("網站 Choice 判斷只接受完整來源流程")
     evidence_rules = {"snapshot_version": SNAPSHOT_VERSION,
@@ -220,7 +223,9 @@ class StageTwoRunner:
         for variant in variants:
             cached = self.checkpoint.read(case.key, variant)
             if (cached is None or cached["status"] == "q1_stopped"
-                    or (self.retry_api_errors and cached["status"] == "api_error")):
+                    or (self.retry_api_errors and cached["status"] == "api_error")
+                    or (variant == WEB_GPT and self.checkpoint.retry_direct_errors
+                        and cached["status"] == "api_error" and "結果不明" not in cached.get("error", ""))):
                 pending.append(variant)
         if not pending:
             return
@@ -251,7 +256,7 @@ class StageTwoRunner:
                 self._record(item, variant, reference, status="input_limit", error="篇名超過可驗證字數上限")
             return
 
-        jev_variants = [variant for variant in pending if variant.startswith("jev-")]
+        jev_variants = [variant for variant in pending if variant.startswith("jev-") or variant == WEB_GPT]
         if jev_variants:
             self._run_jev(item, reference, jev_variants)
             if self._hold_if_conflicted(item, variants):
@@ -336,7 +341,7 @@ class StageTwoRunner:
         if problem is None:
             return False
         # Include prior variants even if the continuation was originally requested for a subset.
-        affected = tuple(variant for variant in (*VARIANTS, WEB_JEV) if variant != "llm-direct"
+        affected = tuple(variant for variant in (*VARIANTS, WEB_JEV, WEB_GPT) if variant != "llm-direct"
                          and (variant in variants or self.checkpoint.read(key, variant)))
         details = {**asdict(reference), "identity_state": reference.identity_state,
                    "source_identity": reference.source_identity} if reference else {}
@@ -402,7 +407,7 @@ class StageTwoRunner:
 
     def _run_jev(self, item: InputCase, reference: PreparedReference, variants: list[str]) -> None:
         case = item.case
-        if WEB_JEV in variants and item.original_claim:
+        if (WEB_JEV in variants or WEB_GPT in variants) and item.original_claim:
             case = replace(case, claim_text=item.original_claim)
             if len(case.claim_text) > MAX_CLAIM_CHARS:
                 for variant in variants:
@@ -412,7 +417,7 @@ class StageTwoRunner:
         if q1 is None or (self.retry_api_errors and q1["status"] == "api_error"):
             q1 = self._call(self.models.q1, case.claim_text, reference.title)
             self.checkpoint.write(case.key, "q1", q1)
-        if q1["status"] != "completed":
+        if q1["status"] != "completed" and not self.checkpoint.shared_source:
             for variant in variants:
                 self._record(item, variant, reference, q1=q1, status="api_error", error=q1.get("error", ""))
             return
@@ -431,6 +436,9 @@ class StageTwoRunner:
                 self._record(item, variant, reference, q1=q1, evidence=evidence, status=status, error=evidence.note)
             return
 
+        if self.checkpoint.shared_source:
+            self._judge_shared(item, reference, variants, q1, evidence)
+            return
         if self.checkpoint.complete_source:
             self._judge_complete_source(item, reference, variants, q1, evidence)
             return
@@ -458,6 +466,92 @@ class StageTwoRunner:
             and evidence.source_version == reference.version
             and bool(evidence.text.strip())
         )
+
+    def _judge_shared(self, item, reference, variants, q1, evidence):
+        """One verified snapshot per pair. Commit each response before the next call."""
+        case = item.case
+        claim = item.original_claim or case.claim_text
+        target = citation_target(replace(case, claim_text=claim))
+        key = case.key
+        cp = self.checkpoint
+
+        def fail(status, reason):
+            for variant in variants:
+                self._record(item, variant, reference, q1=q1, evidence=evidence,
+                             status=status, error=reason)
+
+        if target is None:
+            return fail("review_required", "無法唯一核對指定引用標記")
+        if evidence.basis not in (EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT):
+            return fail("unverifiable", "未取得共同查核所需的全文或摘要")
+        if not self._verified_source(evidence, reference):
+            return fail("snapshot_unverified", "來源身分或版本無法確認，未送出內容判斷")
+
+        # JEV has the smaller context. Ask it first, without shortening the source.
+        # A persisted rejection also applies when resuming after a budget stop.
+        rejected = cp.read(key, "shared-fulltext-limit")
+        if not rejected:
+            for variant in (WEB_JEV, WEB_GPT):
+                if variant not in variants:
+                    continue
+                result = self._shared_call(variant, claim, target, reference, evidence)
+                if result["status"] == "input_limit" and evidence.basis == EvidenceBasis.FULL_TEXT:
+                    rejected = {"variant": variant, "model_result": result}
+                    cp.write(key, "shared-fulltext-limit", rejected)
+                    break
+                self._record(item, variant, reference, q1=q1, evidence=evidence, model_result=result)
+            if not rejected:
+                return
+
+        name = "JEV" if rejected["variant"] == WEB_JEV else "GPT"
+        note = f"全文超過 {name} 輸入上限"
+        cached = cp.read(key, "source-length-abstract")
+        if cached is None:
+            abstract = EvidenceSnapshot(EvidenceBasis.UNAVAILABLE)
+            if isinstance(self.provider, LegacyEvidenceProvider):
+                try:
+                    abstract = self.provider.retrieve(case, reference, prefer_abstract=True)
+                except (ValueError, OSError):
+                    abstract = replace(abstract, note="查詢摘要失敗")
+            abstract = replace(abstract, fulltext_status=evidence.fulltext_status,
+                               fulltext_requests=evidence.fulltext_requests,
+                               note="；".join(filter(None, (note, abstract.note))))
+            cp.write(key, "source-length-abstract", asdict(abstract))
+        else:
+            abstract = EvidenceSnapshot(**cached)
+        if abstract.basis != EvidenceBasis.ABSTRACT or not self._verified_source(abstract, reference):
+            # Preserve a completed full-text result if only the other model rejected it.
+            for variant in (WEB_JEV, WEB_GPT):
+                prior = cp.read(key, variant)
+                if not prior or prior["status"] != "completed":
+                    self._record(item, variant, reference, q1=q1, evidence=abstract,
+                                 status="source_input_limit",
+                                 error=note + "，沒有已核對的完整摘要，無法進行共同來源查核")
+            return
+
+        for variant in (WEB_JEV, WEB_GPT):
+            prior = cp.read(key, variant)
+            if prior and prior["decision_basis"] == EvidenceBasis.ABSTRACT and variant not in variants:
+                continue
+            if prior and prior["decision_basis"] == EvidenceBasis.FULL_TEXT:
+                cp.write(key, "superseded:" + variant, prior)
+            result = self._shared_call(variant, claim, target, reference, abstract)
+            self._record(item, variant, reference, q1=q1, evidence=abstract, model_result=result)
+
+    def _shared_call(self, variant, claim, target, reference, evidence):
+        state = {"claim": claim, "evidence_type": evidence.basis, "evidence": evidence.text,
+                 "reference_number": target, "verified_source_title": reference.title}
+        if variant == WEB_JEV:
+            result = self._call(self.models.q2, WEB_JEV, claim, reference.title,
+                                evidence.basis, evidence.text, target)
+        else:
+            result = self._call(self.models.gpt_source, state.copy())
+        if result.get("input") != state:
+            return {**result, "status": "api_error", "label": None,
+                    "error": result.get("error") or "模型輸入與共同來源不一致"}
+        result["input_sha256"] = fingerprint(state)
+        result["source_sha256"] = sha256(evidence.text.encode("utf-8")).hexdigest()
+        return result
 
     def _judge_complete_source(self, item, reference, variants, q1, evidence):
         case = item.case
@@ -512,12 +606,12 @@ class StageTwoRunner:
                 *, q1: dict | None = None, evidence: EvidenceSnapshot | None = None,
                 model_result: dict | None = None, status: str = "", error: str = "", label: str | None = None) -> None:
         case = item.case
-        if variant in (WEB_JEV, "llm-direct") and item.original_claim:
+        if variant in (WEB_JEV, WEB_GPT, "llm-direct") and item.original_claim:
             case = replace(case, claim_text=item.original_claim)
         evidence_id = None
         # Preserve the original Crossref attempt in the preparation checkpoint.
         # Only the result using this independently checked source is upgraded.
-        if (self.checkpoint.complete_source and variant in ("jev-v1", WEB_JEV) and reference
+        if (self.checkpoint.complete_source and variant in ("jev-v1", WEB_JEV, WEB_GPT) and reference
                 and reference.identity_status == "low_score" and evidence
                 and evidence.identity_status == "linked_to_checked_reference"
                 and evidence.source in {"openalex", "organization_pdf"}
@@ -529,7 +623,8 @@ class StageTwoRunner:
             error = model_result.get("error", "")
             if variant != "llm-direct" and self.checkpoint.complete_source and status == "input_limit":
                 status = "source_input_limit"
-                error = "；".join(filter(None, (evidence.note if evidence else "", "完整摘要超過 JEV 輸入上限")))
+                name = "GPT" if variant == WEB_GPT else "JEV"
+                error = "；".join(filter(None, (evidence.note if evidence else "", f"完整摘要超過 {name} 輸入上限")))
             if (status == "completed" and evidence and evidence.basis in {EvidenceBasis.FULL_TEXT, EvidenceBasis.ABSTRACT}
                     and model_result.get("input", {}).get("evidence") == evidence.text):
                 evidence_id = fingerprint([model_result["input"], snapshot_binding(case, reference, evidence)])
@@ -658,6 +753,7 @@ def write_csv(path: Path, columns, rows) -> None:
 
 _CSV_COLUMNS = (
     "document_id", "pair_id", "ref_id", "claim_id", "citation_group_id", "claim_text", "ref_raw",
+    "input_sha256", "source_sha256",
     "variant", "status", "label", "native_label", "classification_scheme", "raw_score", "score",
     "probabilities", "confidence", "title", "doi", "url", "identity_status", "q1_choice", "q1_probabilities",
     "q1_confidence", "q1_request_id", "basis", "evidence_id", "evidence_sent", "evidence_locations",
@@ -684,7 +780,7 @@ def _csv_row(record: dict) -> dict:
                   snapshot_acquisition=evidence.get("acquisition"))
     for name in ("basis", "fulltext_status", "abstract_status", "retrieval_status"):
         output[name] = evidence.get(name)
-    for name in ("native_label", "classification_scheme", "raw_score", "score", "confidence", "prompt_version"):
+    for name in ("input_sha256", "source_sha256", "native_label", "classification_scheme", "raw_score", "score", "confidence", "prompt_version"):
         output[name] = result.get(name)
     api = result.get("api") or {}
     for name in ("model", "request_id", "elapsed_seconds", "cost_usd", "cost_basis"):

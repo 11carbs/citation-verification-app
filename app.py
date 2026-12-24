@@ -28,7 +28,7 @@ from src.results_dashboard import (
     UNVERIFIABLE, classify_results, count_categories,
     unverifiable_reasons,
 )
-from src.stage_two_models import WEB_JEV
+from src.stage_two_models import WEB_GPT, WEB_JEV
 from src.result_table import complete_rows
 from src.stage_two_web import checked_replay, direct_cache_path, run_pasted_review_items, run_web_review
 from src.whole_paper import extract_whole_paper
@@ -326,7 +326,7 @@ def run_paper_review(bundle, simulated: bool, request_cap=None, batch: int | Non
 
     try:
         outcome, _ = run_web_review(
-            payload, (WEB_JEV, "llm-direct"), max(1, batch or len(bundle.ready_pairs)),
+            payload, (WEB_JEV, WEB_GPT), max(1, batch or len(bundle.ready_pairs)),
             paper_review_folder(), config, simulated=simulated, upload=upload, request_cap=request_cap,
             workers=workers, direct_cache=direct_cache_path(st.session_state, {}),
             retry_direct_errors=st.session_state.get("retry_direct_errors", False),
@@ -405,7 +405,7 @@ def result_table(rows) -> None:
         if row.get("連結"):
             reference += (f'<br><a href="{escape(row["連結"], quote=True)}" target="_blank"'
                           f' rel="noopener noreferrer">連結 ↗</a>')
-        evidence = "篇名直接判斷" if "模型分類" in row else escape(row.get("依據", ""))
+        evidence = "篇名直接判斷" if row.get("方法") == "llm-direct" else escape(row.get("依據", ""))
         if row["判斷結果"] == UNVERIFIABLE:
             evidence = '<span style="color:#98A2B3">未完成判斷</span>'
         prefix = "送進比對：" if row["判斷結果"] not in ("待人工核對", "尚未執行") else "引用句："
@@ -470,7 +470,7 @@ with st.expander("更換論文、補傳全文或重新查核") if _completed els
     if TEST_MODE and not use_mock_pipeline:
         st.caption("真實查核會產生費用。請下載結果後再關閉分頁。重新開啟網站不會自動接續舊批次。")
         st.caption("方法 A 會將引用句和被引文獻的完整全文或摘要送往 OpenRouter 判斷。"
-                   "請僅上傳可交由外部服務處理的被引全文。方法 B 只送引用句與被引文獻篇名。")
+                   "請僅上傳可交由外部服務處理的被引全文。方法 B 使用相同的引用句及完整來源。")
     paper = st.file_uploader(
         "① 上傳論文全文" if TEST_MODE else "上傳論文（PDF 或 DOCX，最多 30 MB）",
         label_visibility="visible" if TEST_MODE else "collapsed",
@@ -714,7 +714,7 @@ with st.expander("更換論文、補傳全文或重新查核") if _completed els
             else:
                 run_pasted_review()
     if not TEST_MODE:
-        st.caption("引用句、指定文獻及篇名、全文或摘要將送至 OpenRouter 計費查核。請僅上傳有權分享的資料。")
+        st.caption("引用句、指定文獻、篇名及全文或摘要會經 OpenRouter 送至 JEV 和 GPT 計費查核。請僅上傳有權分享的資料。")
 
 _pasted = not paper_selected
 _review = st.session_state.pasted_review if _pasted else st.session_state.paper_review
@@ -754,10 +754,10 @@ if _review is not None:
         _methods = (_review.get("manifest") or {}).get("variants") or list(dict.fromkeys(
             row["variant"] for row in _review["results"] if row.get("variant")))
         _method = st.radio("判斷方法", _methods, label_visibility="visible" if TEST_MODE else "collapsed", horizontal=True, key="paper_method",
-                           format_func=lambda key: ("方法 A（Jev）" if key == WEB_JEV else key)
-                           if TEST_MODE else {WEB_JEV: "JEV 文獻查核", "llm-direct": "GPT 篇名查核"}.get(key, key),
+                           format_func=lambda key: {WEB_JEV: "JEV 文獻查核", WEB_GPT: "GPT 文獻查核",
+                                                    "llm-direct": "歷史實驗（僅篇名）"}.get(key, key),
                            help="方法 A（Jev）比對取回來的全文或摘要；"
-                                "方法 B（llm-direct）目前只拿到引用句與篇名。" if TEST_MODE else None) \
+                                "方法 B（GPT）使用相同來源。" if TEST_MODE else None) \
             if len(_methods) > 1 else (_methods[0] if _methods else "")
         _direct = _method == "llm-direct"
         if TEST_MODE and _direct:
@@ -802,8 +802,7 @@ if _review is not None:
                            f"模型耗時 {_cost['llm_seconds']:.2f} 秒，已回報費用 US$ {_api['known_usd']:.6f}。"
                            + ("部分費用未回報。" if _api["incomplete_cost"] else ""))
         if not TEST_MODE:
-            st.caption("僅依篇名判斷。篇名不足以確認時，列為「資訊不足」。" if _direct else
-                       "依全文或摘要判斷。資訊不足表示來源內容未能確認主張，無法查核表示缺少合格來源或執行失敗。")
+            st.caption("兩種方法共用完整全文或摘要。資訊不足表示來源內容未能確認主張，無法查核表示缺少合格來源或執行失敗。")
         elif _counts.not_run:
             st.info(f"這 {_total} 筆裡**已執行 {_counts.judged} 筆**，各類別的百分比以已執行的筆數為分母。"
                     f"尚未執行 {_counts.not_run} 筆已計入總計，但不計入百分比或判斷結果——還沒跑到是進度，不是查不到。"
