@@ -71,7 +71,7 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
         ):
             return _clean(website[1])
         if book := re.fullmatch(
-            r"[^,]+,\s*([^,]{5,}),\s*[^,]+,\s*(?:18|19|20)\d{2}\.?", text,
+            r"[^,]+,(?!\s*(?:and\s+)?[A-ZÀ-Þ]\.\s)\s*([^,]{5,}),\s*[^,]+,\s*(?:18|19|20)\d{2}\.?", text,
         ):
             return _clean(book[1])
         # An initial followed by a family name is not a title boundary.
