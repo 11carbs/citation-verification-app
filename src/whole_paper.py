@@ -884,6 +884,20 @@ def _mentions(segment: str, *, allow_parenthesized_numeric: bool = True,
                              segment[:match.start()], re.I)
                 or re.match(r"\s*=", segment[match.end():])):
             continue
+        before, after = segment[:match.start()], segment[match.end():]
+        # Volume(issue):pages, tabulated counts, and descriptive statistics.
+        if (re.search(r"\d$", before) and re.match(r"\s*[:：,]\s*\d", after)
+                or re.search(r"\b(?:IQR|CI|median|quartiles?|range|SD)\s*[:=]?\s*$", before, re.I)
+                or (re.search(r"\d\s*$", before) and (
+                    re.search(r"\b(?:IQR|median|CI|quartiles?|range|SD)\b|四分位|中位數", segment, re.I)
+                    or len(re.findall(r"\d\s*\(\d+(?:\.\d+)?\)", segment)) >= 2
+                    or re.match(r"\s*(?:%|years?\b|days?\b|歲|天)", after)))):
+            continue
+        if re.search(r"\d\s*$", before):
+            # A lone value followed by a numeric marker is ambiguous. Do not
+            # expand a possible confidence interval into dozens of calls.
+            add(_Mention(match.group(), start=match.start(), unparsed=True))
+            continue
         try:
             for group in extract_citation_groups("[" + match["body"] + "]"):
                 for number in group.numbers:
@@ -1035,7 +1049,10 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     headings = [index for index, line in enumerate(lines) if _REF_HEADING.fullmatch(line.text)]
     note_references = _parse_note_references(note_lines)
     section_found = bool(headings or note_references)
-    boundary = headings[-1] if headings else len(lines)
+    # Ignore a contents-page heading. Never bind main text to a later appendix.
+    regions = [(start, stop) for start, stop in zip(headings, headings[1:] + [len(lines)])
+               if _parse_references(lines[start + 1:stop])] if len(headings) > 1 else []
+    boundary, region_end = regions[0] if regions else (headings[-1] if headings else len(lines), len(lines))
     table_blocks = _table_block_ids(document)
     metadata_blocks = {
         line.block_id for line in lines[:boundary]
@@ -1044,7 +1061,7 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     }
     body = _paragraphs([line for line in lines[:boundary]
                         if line.block_id not in table_blocks | metadata_blocks])
-    reference_lines = lines[boundary + 1:] if headings else []
+    reference_lines = lines[boundary + 1:region_end] if headings else []
     for index, line in enumerate(reference_lines):
         if (re.match(r"^\s*(?:APPENDIX\b|APPENDICES\b)", line.text, re.I)
                 or _APPENDIX_HEADING.fullmatch(line.text.strip())):
@@ -1063,6 +1080,9 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
         for ref in references if ref.ref_id.startswith("ref_n_")
     )
     issues: list[ExtractionIssue] = []
+    if len(regions) > 1:
+        issues.append(ExtractionIssue("MULTIPLE_BIBLIOGRAPHIES",
+            "偵測到多份書目，只查核第一份書目前的正文。其餘章節請分檔核對。"))
     if table_blocks:
         issues.append(ExtractionIssue(
             "TABLE_BLOCKS_EXCLUDED",
