@@ -70,6 +70,15 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
             text, re.I,
         ):
             return _clean(website[1])
+        # Unquoted book: initials + family names, title. Publisher, year.
+        # Use the publisher boundary, allowing commas inside the title.
+        person = r"(?:[A-ZÀ-Þ]\.\s*){1,5}[A-ZÀ-Þ][\w’'-]+"
+        if book := re.fullmatch(
+            rf"{person}(?:(?:,\s+(?:and\s+)?|\s+and\s+){person})*,\s+"
+            r"(?P<title>(?![A-Z]\.\s)[^.\n]{4,240})\.\s+"
+            r"[A-ZÀ-Þ][\w&’' -]{2,100},\s*(?:18|19|20)\d{2}\.?", text,
+        ):
+            return _clean(book["title"])
         if book := re.fullmatch(
             r"[^,]+,(?!\s*(?:and\s+)?[A-ZÀ-Þ]\.\s)\s*([^,]{5,}),\s*[^,]+,\s*(?:18|19|20)\d{2}\.?", text,
         ):

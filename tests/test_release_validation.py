@@ -99,3 +99,8 @@ def test_chart_legend_is_not_prose():
     assert not _chart_blocks(document)
     document.blocks.extend(block(str(i), 45, 50+15*i, str(i)) for i in range(5))
     assert _chart_blocks(document) == {"legend"}
+
+
+def test_unquoted_book_title_with_commas():
+    raw = "[6] D. Young and T. Bloom, Time, Data, and Space. University Press, 2004."
+    assert extract_reference_title(raw, ref_id="ref_n_6") == "Time, Data, and Space"

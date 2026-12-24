@@ -1,3 +1,10 @@
+# 學術引用查核系統
+
+目前網站入口為 `app.py`。請依 [安裝、使用與上線檢查](RELEASE.md) 啟動。方法 A 將原句、指定引用和核對過的完整來源交給 JEV。方法 B 僅向 GPT 提供原句、指定引用和篇名。兩者直接判斷支持、不支持或資訊不足。
+
+<details>
+<summary>歷史開發與研究紀錄（含已停用的流程，請勿依此設定正式站）</summary>
+
 # Citation Verification Prototype
 
 第三人的第二階段批次查核、Prompt 與人工評估方式見 [第二階段實驗操作](docs/stage-two-experiment.md)。
@@ -176,3 +183,5 @@ evidence = resolver.resolve(pair)   # 方法 B 拿到同一份，不會再查一
 - 來源可查證狀態、證據層級與內容支持結果分開保存。
 - 三級分數門檻是目前 prototype 的暫定工程設定，並非已驗證的研究分類。第四級「無法查核」不是分數門檻，是沒有證據。
 - mock data 僅供介面與串接開發，不代表模型實際輸出。
+
+</details>
