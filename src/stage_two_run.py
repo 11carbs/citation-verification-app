@@ -24,7 +24,7 @@ from src.stage_two_evidence import LegacyEvidenceProvider, _identifier_conflicts
 from src.schemas import EvidenceBasis
 from src.stage_two_inputs import (
     CONFLICT_STATUSES, MAX_CLAIM_CHARS, MAX_EVIDENCE_CHARS, MAX_TITLE_CHARS, SNAPSHOT_VERSION, EvidenceSnapshot, InputCase,
-    PreparedReference, audit_json, canonical, fingerprint, snapshot_binding,
+    PreparedReference, VERIFIED_PUBLICATION, audit_json, canonical, fingerprint, snapshot_binding,
 )
 from src.stage_two_models import BudgetExhausted, VARIANTS, WEB_GPT, WEB_JEV, prompt_manifest
 
@@ -525,7 +525,8 @@ class StageTwoRunner:
             evidence.identity_status == "linked_to_checked_reference"
             and (reference.identity_state == "checked"
                  or (reference.identity_status == "low_score" and evidence.source in {"openalex", "organization_pdf"})
-                 or (reference.identity_state != "conflict" and evidence.source == "manual_upload"))
+                 or (reference.identity_state != "conflict" and evidence.source == "manual_upload")
+                 or (reference.identity_state == "check_failed" and evidence.acquisition == VERIFIED_PUBLICATION))
             and evidence.source_identity == reference.source_identity
             and evidence.source_version == reference.version
             and bool(evidence.text.strip())
@@ -678,9 +679,12 @@ class StageTwoRunner:
         if (self.checkpoint.complete_source and variant in ("jev-v1", WEB_JEV, WEB_GPT) and reference
                 and evidence and (reference.identity_status == "low_score"
                                   or (evidence.source == "manual_upload"
-                                      and reference.identity_state in {"check_failed", "unchecked"}))
+                                      and reference.identity_state in {"check_failed", "unchecked"})
+                                  or (evidence.acquisition == VERIFIED_PUBLICATION
+                                      and reference.identity_state == "check_failed"))
                 and evidence.identity_status == "linked_to_checked_reference"
-                and evidence.source in {"openalex", "organization_pdf", "manual_upload"}
+                and (evidence.source in {"openalex", "organization_pdf", "manual_upload"}
+                     or evidence.acquisition == VERIFIED_PUBLICATION)
                 and evidence.text and evidence.source_identity == reference.source_identity):
             reference = replace(reference, identity_status="verified",
                                 note=f"{reference.note}；已由 {evidence.source} 獨立核對")

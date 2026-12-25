@@ -375,3 +375,53 @@ def test_the_type_is_compared_without_case() -> None:
     """Crossref 目前回小寫，但不要靠對方的大小寫習慣來守規則。"""
     for written in ("Peer-Review", "PEER-REVIEW", "peer-review"):
         assert decide(type=written)[0].status is MatchStatus.WRONG_TYPE, written
+
+
+# ---------- 會議論文的第一作者寫法 ----------
+
+ACL_RAW = ("{author}, Zhilin Yang, and Yiming Yang. 2019. Transformer-xl: Attentive language models beyond a "
+           "fixed-length context. In Proceedings of the 57th Annual Meeting of the Association for "
+           "Computational Linguistics, pages 2978–2988.")
+ACL_TITLE = "Transformer-XL: Attentive Language Models beyond a Fixed-Length Context"
+
+
+def decide_acl(author, given, family, *, year=2019):
+    raw = ACL_RAW.format(author=author)
+    item = candidate(title=ACL_TITLE, year=year, doi="10.18653/v1/p19-1285", type="proceedings-article")
+    item["author"] = [{"given": given, "family": family}, {"given": "Zhilin", "family": "Yang"}]
+    return match_reference(raw, extract_reference_metadata(raw), FakeHttp(item))
+
+
+@pytest.mark.parametrize("author, given, family", [
+    ("Zihang Dai", "Zihang", "Dai"),
+    ("Pedro Henrique Martins", "Pedro Henrique", "Martins"),
+    ("Xanh Ho", "Xanh", "Ho"),
+    ("Laurens van der Maaten", "Laurens", "van der Maaten"),
+    ("Zhengxiao Du", "Zhengxiao", "Du"),   # Du 也是歐語姓氏前綴
+    ("Quoc Le", "Quoc", "Le"),
+    ("Jürgen Müller", "Jurgen", "Mueller"),
+    ("Z. Dai", "Zihang", "Dai"),
+])
+def test_a_full_author_name_matches_the_crossref_family_name(author, given, family) -> None:
+    """ACL 書目寫全名，Crossref 把姓氏另存一欄；2026-12-25 實測這類會議論文全部被退回。"""
+    decision = decide_acl(author, given, family)
+    assert decision.status is MatchStatus.CONFIRMED, decision.note
+    assert decision.doi == "10.18653/v1/p19-1285"
+
+
+@pytest.mark.parametrize("author, given, family", [
+    ("Zihang Dai", "Jane", "Smith"),
+    ("Zihang Dai", "Wei", "Dai"),               # 同姓不同名
+    ("Jan van der Berg", "Jan", "Maaten"),
+    ("Dai Smith", "Zihang", "Dai"),             # 名字剛好等於別人的姓氏
+])
+def test_a_different_first_author_is_still_refused(author, given, family) -> None:
+    decision = decide_acl(author, given, family)
+    assert not decision.confirmed
+    assert decision.doi == "" and "第一作者不符" in decision.note
+
+
+def test_a_conference_paper_from_another_year_is_refused_with_the_real_reason() -> None:
+    decision = decide_acl("Zihang Dai", "Zihang", "Dai", year=2020)
+    assert decision.status is MatchStatus.WRONG_TYPE
+    assert "出版年份不符" in decision.note and "型別" not in decision.note

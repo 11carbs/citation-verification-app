@@ -49,7 +49,7 @@ from xml.etree import ElementTree
 
 import requests
 
-from src.abstract_sources import AbstractHTML, abstract_problem, doi_value
+from src.abstract_sources import AbstractHTML, abstract_problem, acl_anthology_paper, doi_value
 from src.reference_lookup import TITLE_MATCH, normalize_title, title_similarity
 from src.reference_metadata import ReferenceMetadata, reference_cache_key, url_identifies_work
 
@@ -78,7 +78,7 @@ DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
 # 5 而不是 3 或 4：兩條分支各自推過版本號（整合分支 4、取全文分支 5），
 # 合併時一律取最大值。換轉檔器、改判斷規則都等於換快取語意，版本號沒往上推的話，
 # 舊檔會讓新規則無聲失效——同一筆 ref 會因為有沒有快取而得到不同的內容。
-CACHE_SCHEMA_VERSION = 10
+CACHE_SCHEMA_VERSION = 11
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
 MIN_FULL_TEXT_CHARS = 1000
@@ -86,6 +86,8 @@ MIN_FULL_TEXT_CHARS = 1000
 # 於是來源欄會寫「拿到全文」，判斷端卻只拿到摘要。引用句的主張寫在內文而不在
 # 摘要時，這會變成「找不到支持」→ 假的「不支持」。
 LANDING_PAGE_MAX_CHARS = 3000
+# 頁面已用 citation_pdf_url 指出全文在另一個檔案時，可以放寬長度再判斷是不是書目頁。
+RECORD_PAGE_MAX_CHARS = 10_000
 # 著陸頁的正面特徵：有「Abstract」這個標題、全篇卻短，而且沒有參考文獻段。
 # 不可以反過來用「沒有章節標題就不是全文」，有些轉檔器轉出來的全文只有段落沒有標題。
 # 這條只對 HTML 那兩個轉檔器成立。PDF（docling）與手動上傳（passthrough）的短檔案
@@ -188,6 +190,9 @@ class FullTextResult:
     attempts: tuple[dict, ...] = ()
     cache_hit: bool = False
     resolved_url: str = ""
+    # PDF 首頁原文。轉檔會拿掉每頁重複的頁首，而「Published as a conference paper at
+    # ICLR 2022」正好印在那裡；只用來核對身分，不送模型。
+    first_page: str = ""
 
     @property
     def ok(self) -> bool:
@@ -555,6 +560,17 @@ def html_to_markdown(html: str) -> tuple[str, str]:
     return parser.markdown, "builtin_html"
 
 
+def _first_page(data: bytes) -> str:
+    """The untouched text of page one, for identity checks only."""
+    import pymupdf
+    from src.document_conversion import _PYMUPDF_LOCK
+    try:
+        with _PYMUPDF_LOCK, pymupdf.open(stream=data, filetype="pdf") as pdf:
+            return pdf[0].get_text() if len(pdf) else ""
+    except Exception:  # 核對用的附加資訊，讀不到就當沒有，不可以讓取全文失敗
+        return ""
+
+
 def pdf_to_markdown(data: bytes, *, name: str = "source.pdf") -> tuple[str, str, str]:
     """把 PDF 轉成 Markdown，回傳 (markdown, 轉檔器, 錯誤)。
 
@@ -717,6 +733,7 @@ class FullTextCache:
             note=str(record.get("note", "")),
             cache_hit=True,
             resolved_url=str(record.get("resolved_url", "")),
+            first_page=str(record.get("first_page", "")),
         )
 
     def put(self, key: str, result: FullTextResult) -> None:
@@ -742,6 +759,7 @@ class FullTextCache:
                     "converter": result.converter,
                     "note": result.note,
                     "resolved_url": result.resolved_url,
+                    "first_page": result.first_page,
                 }, handle, ensure_ascii=False)
             os.replace(temp, self._path(key))
             temp = None
@@ -1171,7 +1189,7 @@ class FullTextFetcher:
         if result.status in _KEEP_AS_FALLBACK:
             run.note(f"{url}：{result.note}")
             run.keep(result)
-        return result
+        return replace(result, first_page=_first_page(data)) if result.ok else result
 
     def _from_html_url(self, url: str, run: _Run, *, source: str = "oa_html",
                        pdf_source: str = "oa_pdf", label: str = "出版社頁面") -> FullTextResult:
@@ -1302,8 +1320,12 @@ class FullTextFetcher:
         repository_index = re.search(
             r"(?i)\b(?:institutional repository|repositorio institucional|record details|"
             r"bibliographic record|record metadata|exportar cita|file[s]? in this item)\b", markdown[:2000])
+        # PMLR 這類書目頁把摘要重複放進 BibTeX、EndNote，過得了長度門檻也有長段落。
+        # 頁面自己指向 PDF、篇幅短、沒有章節也沒有參考文獻段，就是書目頁，該去拿 PDF。
+        record_page = (url in run.publisher_pdfs and len(markdown) < RECORD_PAGE_MAX_CHARS
+                       and not _REFERENCE_SECTION_RE.search(markdown))
         if repository_record or (not has_body and (
-                repository_index or download_list or toc or ((url in run.publisher_pdfs or catalogue) and not prose))):
+                record_page or repository_index or download_list or toc or ((url in run.publisher_pdfs or catalogue) and not prose))):
             # An item UUID identifies a repository catalogue record, not the
             # attached full-text bitstream. Without an explicit abstract field,
             # continue to PDF/abstract lookup rather than assert full text.
@@ -1510,6 +1532,11 @@ def _open_locations(work: dict) -> list[dict]:
         for item in others:
             if isinstance(item, dict) and item.get("is_oa") and item not in locations:
                 locations.append(item)
+            elif isinstance(item, dict) and (paper_id := acl_anthology_paper(item.get("landing_page_url"))
+                                             or acl_anthology_paper(item.get("pdf_url"))):
+                # ACL Anthology 全部開放存取，但 OpenAlex 把舊網域的紀錄標成非 OA。
+                locations.append({"is_oa": True, "version": "publishedVersion",
+                                  "pdf_url": f"https://aclanthology.org/{paper_id}.pdf"})
     return locations
 
 

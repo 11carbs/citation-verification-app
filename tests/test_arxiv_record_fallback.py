@@ -81,7 +81,26 @@ def test_atom_conflict_never_replaced_by_abs_page(monkeypatch):
 
     monkeypatch.setattr(provider.resolver.fulltext.downloader, "get", get)
     assert provider._arxiv_title(REF).identity_state == "conflict"
-    assert calls == [ARXIV_API]
+    # 只會多查較早的版次；沒有任何一版用過書目的篇名，衝突維持不變。
+    assert calls == [ARXIV_API, URL + "v1"]
+
+
+@pytest.mark.parametrize("cited, status", [(TITLE, "checked"), ("Another study entirely", "conflict")])
+def test_a_renamed_paper_is_bound_to_the_edition_with_the_cited_title(monkeypatch, cited, status):
+    """2304.13343 第 2 版起改名；書目寫的是第 1 版的篇名，識別碼沒有錯。"""
+    provider, _ = setup_provider()
+    atom = f'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>{URL}v3</id><title>Renamed work</title></entry></feed>'
+
+    def get(url, *args, **kwargs):
+        if url == ARXIV_API:
+            return Download(200, "application/atom+xml", atom.encode())
+        page = PAGE.replace("v2", "v1") if url.endswith("v1") else PAGE.replace(TITLE, "Renamed work")
+        return Download(200, "text/html", page.encode(), resolved_url=url)
+
+    monkeypatch.setattr(provider.resolver.fulltext.downloader, "get", get)
+    ref = provider._arxiv_title(replace(REF, title=cited))
+    assert ref.identity_state == status
+    assert ref.arxiv_id == (ID + "v1" if status == "checked" else ID)
 
 
 def test_wrong_html_version_tries_same_version_pdf(monkeypatch):

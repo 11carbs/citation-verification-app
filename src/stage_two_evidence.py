@@ -18,22 +18,40 @@ from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
 from xml.etree.ElementTree import ParseError
 
-from src.abstract_sources import ARXIV_ID, AbstractHTML, abstract_problem, doi_value
+from src.abstract_sources import ARXIV_ID, AbstractHTML, abstract_problem, acl_anthology_id, acl_anthology_paper, doi_value
 from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
 from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_main_title, crossref_title, fold_text, normalize_title, same_name, title_similarity
-from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference, matches_main_title as _matches_main_title, publication_conflict
+from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference, first_author_matches, matches_main_title as _matches_main_title, publication_conflict
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
 from src.source_evidence import EvidenceResolver
 from src.stage_two_inputs import (
     CitationCase, EvidenceSnapshot, MAX_EVIDENCE_CHARS, PreparedReference, arxiv_locator,
-    arxiv_version_relation, fingerprint,
+    arxiv_version_relation, fingerprint, VERIFIED_PUBLICATION,
 )
 
 
 MAX_FULLTEXT_CHARS = 8_000_000
+# Older arXiv editions to compare when a paper was renamed after being cited.
+MAX_ARXIV_EDITIONS = 5
+# These venues publish without Crossref records, so a failed Crossref match says
+# nothing about the paper. Their PDFs print the venue and year on page one instead.
+# Each entry pairs the bibliography wording with that printed statement.
+_PRINTED_VENUES = tuple((re.compile(cited, re.I), re.compile(printed, re.I)) for cited, printed in (
+    (r"\blearning representations\b|\bICLR\b",
+     r"\bpublished as a conference paper at ICLR (\d{4})\b"),
+    (r"\bneural information processing systems\b|\bNeurIPS\b|\bNIPS\b",
+     r"(?<!submitted to )\b\d+(?:st|nd|rd|th) conference on neural information processing systems "
+     r"\((?:NeurIPS|NIPS) (\d{4})\)"),
+    (r"\bjournal of machine learning research\b|\bJMLR\b",
+     r"\bjournal of machine learning research \d+ \((\d{4})\)"),
+    (r"\btransactions on machine learning research\b|\bTMLR\b",
+     r"\bpublished in transactions on machine learning research \(\d{1,2}/(\d{4})\)"),
+    (r"\binternational conference on machine learning\b|\bICML\b",
+     r"\bproceedings of the [\w -]{1,40}international conference on machine learning, .{0,120}?PMLR \d+, (\d{4})\b"),
+))
 
 
 class StageTwoFullTextCache(FullTextCache):
@@ -56,7 +74,8 @@ class StageTwoFullTextCache(FullTextCache):
                 temp = Path(handle.name)
                 json.dump({"schema": CACHE_SCHEMA_VERSION, "status": result.status.value, "markdown": result.markdown,
                            "source": result.source, "url": result.url, "converter": result.converter,
-                           "note": result.note, "resolved_url": result.resolved_url}, handle, ensure_ascii=False)
+                           "note": result.note, "resolved_url": result.resolved_url,
+                           "first_page": result.first_page}, handle, ensure_ascii=False)
             with self._lock:
                 os.replace(temp, self._path(key))
         except OSError:
@@ -157,7 +176,8 @@ def _omitted_subtitle(raw, meta, record):
 def _document_problem(meta, raw, full):
     from src.fulltext_sources import blocked_page
 
-    front = full.markdown[:6000]
+    # The converter puts a marker between blocks. Left in, it splits every title set on two blocks.
+    front = complete_text(full.markdown[:8000])[:6000]
     if blocked_page(front):
         return "驗證頁或錯誤頁"
     thesis = r"\b(?:a (?:thesis|dissertation) submitted|requirements for the degree|master.s thesis|doctoral dissertation)\b"
@@ -175,9 +195,36 @@ def _document_problem(meta, raw, full):
             return "來源首頁未能核對完整篇名"
         spellings = [(folded, fold_text(meta.first_author).split()),
                      (fold_text(front, german=True), fold_text(meta.first_author, german=True).split())]
-        if not any(author and re.search(r"\b" + re.escape(author[-1]) + r"\d*\b", text)
+        # Affiliation marks may be glued to the name as digits or Greek letters ("Shahamτ").
+        if not any(author and re.search(r"\b" + re.escape(author[-1]) + r"(?![a-z])", text)
                    for text, author in spellings):
             return "來源首頁未能核對作者"
+    return ""
+
+
+def _printed_publication(meta, raw, full):
+    """Return the venue statement when the PDF itself says it is the cited publication.
+
+    Title, first author, venue and year must all be printed on page one. An edition that
+    does not say where it was published stays unverified, however similar it looks.
+    """
+    year = meta.publication_year
+    if meta.doi or meta.arxiv_id or not (meta.title and meta.first_author and year and full.first_page):
+        return ""
+    page = " ".join(full.first_page.split())
+    opening = fold_text(re.split(r"\babstract\b", page, maxsplit=1, flags=re.I)[0])
+    author = fold_text(meta.first_author).split()
+    if (fold_text(meta.title).replace(" ", "") not in opening.replace(" ", "")
+            or not author or not re.search(r"\b" + re.escape(author[-1]) + r"(?![a-z])", opening)):
+        return ""
+    entry = " ".join(raw.split())
+    at = entry.casefold().find(meta.title.casefold())
+    cited = entry[at + len(meta.title):] if at >= 0 else ""
+    if re.search(r"\bworkshop\b", cited, re.I):
+        return ""
+    for venue, statement in _PRINTED_VENUES:
+        if venue.search(cited):
+            return next((found[0] for found in statement.finditer(page) if int(found[1]) == year), "")
     return ""
 
 
@@ -274,12 +321,45 @@ class LegacyEvidenceProvider:
                 if meta.title and max(
                         title_similarity(meta.title, decision.title),
                         0 if meta.venue else title_similarity(meta.title, decision.main_title)) < TITLE_MATCH:
+                    # Crossref deposits can garble a title with markup. The publisher's page decides.
+                    if self._anthology_record(acl_anthology_id(decision.doi), meta):
+                        return replace(reference, doi=decision.doi, identity_status="crossref_match",
+                                       note=decision.note + "；Crossref 篇名有誤，已由 ACL Anthology 官方頁核對篇名、作者及年份",
+                                       version=fingerprint([decision.doi, meta.title, meta.publication_year]))
                     return replace(reference, identity_status="title_disagreement", note=decision.note)
                 return replace(reference, title=decision.title, doi=decision.doi or reference.doi,
                                identity_status="crossref_match", note=decision.note, title_source="crossref",
                                version=fingerprint([decision.doi, decision.title, meta.publication_year]))
             return replace(reference, identity_status=decision.status.name.lower(), note=decision.note)
         return reference
+
+    def _anthology_record(self, paper_id: str, meta: ReferenceMetadata) -> bool:
+        """Check title, first author and year against the official ACL Anthology page."""
+        if not (paper_id and meta.title and meta.first_author and meta.publication_year):
+            return False
+        page = self.resolver.fulltext.downloader.get(f"https://aclanthology.org/{paper_id}/", accept="text/html")
+        if not page.ok or not page.looks_like_html:
+            return False
+        record = AbstractHTML(page.text)
+        author = " ".join(record.authors[0].split()) if record.authors else ""
+        given, _, family = author.rpartition(" ")
+        return bool(
+            title_similarity(meta.title, record.metadata.get("citation_title", "")) >= TITLE_MATCH
+            and (same_name(meta.first_author, author)
+                 or first_author_matches(meta.first_author, {"given": given, "family": family}))
+            and record.metadata.get("citation_publication_date", "")[:4] == str(meta.publication_year)
+        )
+
+    def _renamed_arxiv_edition(self, reference: PreparedReference, latest: str) -> PreparedReference | None:
+        """Find the earlier edition that carried the cited title, if the paper was renamed."""
+        work, _, version = latest.rpartition("v")
+        if not self.complete_source or not work or not version.isdigit() or re.search(r"v\d+$", reference.arxiv_id, re.I):
+            return None
+        for number in range(1, min(int(version), MAX_ARXIV_EDITIONS + 1)):
+            found = self._arxiv_record(replace(reference, arxiv_id=f"{work}v{number}"))
+            if found.identity_state == "checked":
+                return replace(found, note=f"論文後來改名，已由 arXiv 官方書目頁核對第 {number} 版的識別碼及篇名")
+        return None
 
     def _arxiv_title(self, reference: PreparedReference) -> PreparedReference:
         atom = "{http://www.w3.org/2005/Atom}"
@@ -304,8 +384,9 @@ class LegacyEvidenceProvider:
                             return replace(reference, identity_status="identifier_conflict",
                                            note="arXiv 回傳的版本與書目指定版本不同")
                         if reference.title and title_similarity(reference.title, title) < TITLE_MATCH:
-                            return replace(reference, identity_status="title_disagreement",
-                                           note="原書目篇名與 arXiv 紀錄衝突")
+                            return self._renamed_arxiv_edition(reference, identifier) or replace(
+                                reference, identity_status="title_disagreement",
+                                note="原書目篇名與 arXiv 紀錄衝突")
                         return replace(reference, title=reference.title or title, identity_status="arxiv_id",
                                        title_source=reference.title_source if reference.title else "arxiv",
                                        arxiv_id=identifier, version=identifier,
@@ -464,13 +545,24 @@ class LegacyEvidenceProvider:
                 if full.source == "manual_upload" and reference.identity_state != "conflict":
                     # UploadEvidenceProvider has matched the file itself to this bibliography entry.
                     counted_as = "linked_to_checked_reference"
+                acquisition = "manual_upload" if full.source == "manual_upload" else "live_fulltext"
+                if reference.identity_state == "check_failed" and full.source == "oa_pdf":
+                    paper_id = "" if meta.doi or meta.arxiv_id else acl_anthology_paper(full_url)
+                    if printed := _printed_publication(meta, case.ref_raw, full):
+                        notes.append(f"論文首頁已核對篇名、第一作者及出版資訊（{printed}）")
+                    elif paper_id and self._anthology_record(paper_id, meta):
+                        notes.append("已由 ACL Anthology 官方頁核對篇名、第一作者及年份")
+                    else:
+                        paper_id = ""
+                    if printed or paper_id:
+                        counted_as, acquisition = "linked_to_checked_reference", VERIFIED_PUBLICATION
                 if requested_version and (not full.resolved_url or full_relation != "matched"):
                     counted_as = "source_version_unverified"
                     notes.append("全文未提供足以核對 arXiv 版次的最終來源資訊")
                 return EvidenceSnapshot(
                     EvidenceBasis.FULL_TEXT, complete_text(full.markdown), full.source, full_url,
                     note="；".join(notes), converter=full.converter, identity_status=counted_as,
-                    acquisition="manual_upload" if full.source == "manual_upload" else "live_fulltext", **base,
+                    acquisition=acquisition, **base,
                 )
         elif full.ok and len(full.markdown) > MAX_FULLTEXT_CHARS:
             retrieval_status = "fulltext_size_limit"
