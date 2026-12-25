@@ -23,7 +23,7 @@ from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
 from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_main_title, crossref_title, fold_text, normalize_title, same_name, title_similarity
-from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
+from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference, matches_main_title as _matches_main_title, publication_conflict
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
 from src.source_evidence import EvidenceResolver
@@ -115,17 +115,6 @@ def _same_work_without_subtitle(expected: ReferenceMetadata, candidate: Referenc
         return False
     short, long = sorted((fold_text(expected.title), fold_text(candidate.title)), key=len)
     return bool(short) and long.startswith(short + " ")
-
-
-def _matches_main_title(meta, record):
-    """Accept a bibliography that omits the subtitle of the record its DOI points to."""
-    if not meta.title or title_similarity(meta.title, crossref_main_title(record)) < TITLE_MATCH:
-        return False
-    names = [str(a.get("family") or a.get("name") or "") for a in record.get("author") or [] if isinstance(a, dict)]
-    if not meta.first_author or not any(names):
-        return True
-    return any(same_name(meta.first_author, name) or same_name(meta.first_author.split()[-1], name.split()[-1])
-               for name in names if name.strip())
 
 
 def _record_conflict(meta, record):
@@ -262,10 +251,11 @@ class LegacyEvidenceProvider:
                 if doi_value(record.get("DOI")) != meta.doi or str(record.get("type", "")).casefold() in REJECTED_CROSSREF_TYPES:
                     return replace(reference, identity_status="identifier_conflict", note="DOI 或文獻類型核對失敗")
                 if official := crossref_title(record):
-                    if problem := _record_conflict(meta, record):
+                    if problem := publication_conflict(raw, record, meta) or _record_conflict(meta, record):
                         return replace(reference, identity_status="identifier_conflict", note=problem)
                     restore = _omitted_subtitle(raw, meta, record) or _matches_main_title(meta, record)
-                    if not restore and meta.title and title_similarity(meta.title, official) < TITLE_MATCH:
+                    if not restore and meta.title and (title_similarity(meta.title, official) < TITLE_MATCH
+                            or record.get("subtitle") and same_name(meta.title, crossref_main_title(record))):
                         return replace(reference, identity_status="title_disagreement",
                                        note="原書目篇名與 DOI 的 Crossref 正式篇名衝突")
                     reference = replace(reference, title=official if restore or "�" in meta.title else meta.title or official, identity_status="crossref_doi",

@@ -362,3 +362,95 @@ def test_long_sources_fit_in_a_spreadsheet_cell():
     short = json.loads(saved["實際輸入"])
     assert short["claim"] == "Claim [1]." and short["reference_number"] == 1
     assert row["來源文字"] == text
+
+
+@pytest.mark.parametrize("line", [
+    "Jane Doe, Elihu Katz", "Jane Doe\nUniversity of Katz", "Elihu Katz\nPublished 1985",
+    "Elihu Katz\nSecond edition", "Elihu Katz\nPreprint",
+    "Elihu Katz\nPublished 1999\n10.1086/268109",
+])
+def test_supplement_rejects_wrong_byline_or_version(line):
+    assert not _front_matter_match(f"{KATZ.title}\n{line}\nAbstract", KATZ)
+
+
+def test_first_author_with_same_surname_is_not_enough():
+    ref = replace(KATZ, first_author="Elihu Katz")
+    assert not _front_matter_match(f"{KATZ.title}\nJohn Katz\nAbstract", ref)
+    assert _front_matter_match(f"{KATZ.title}\nE. Katz\n1973\nAbstract", ref)
+
+
+@pytest.mark.parametrize("record", [
+    {**BOOK, "author": [{"family": "Lee"}, *BOOK["author"]]},
+    {**BOOK, "issued": {"date-parts": [[2020]]}},
+    {**BOOK, "author": []},
+])
+@pytest.mark.parametrize("suffix", ["", " https://doi.org/10.1000/abc"])
+def test_subtitle_requires_independent_first_author_and_year(record, suffix):
+    assert prepare("Zuboff, S. (2019). The age of surveillance capitalism. PublicAffairs." + suffix,
+                   record).identity_state != "checked"
+
+
+def test_edition_and_conference_conflicts():
+    from src.reference_matching import publication_conflict
+    meta = extract_reference_metadata("Zuboff, S. (2019). The age of surveillance capitalism. PublicAffairs.")
+    assert publication_conflict("Title (2nd ed.).", {**BOOK, "edition-number": "3"}, meta)
+    assert not publication_conflict("Title (2nd ed.).", {**BOOK, "edition-number": "2"}, meta)
+    assert publication_conflict("Title. In Proceedings of the Conference", BOOK, meta)
+
+
+@pytest.mark.parametrize("tail", [
+    "Keywords: citation, accuracy. We additionally compared",
+    "Copyright 2015 Elsevier Ltd. The final analysis indicated",
+    "© 2019 The Authors. Our second experiment",
+    "Keywords: audit, model\nWe found that",
+])
+def test_intermediate_notice_is_not_an_abstract_ending(tail):
+    run = SimpleNamespace(notes=[], found_without_abstract=False, had_error=False)
+    assert not _Lookup._usable_abstract(run, ABSTRACT + tail, "OpenAlex")
+
+
+def test_shared_timeout_not_reissued_on_recheck(tmp_path, monkeypatch, service):
+    calls = []
+    transport = stage_two.simulated_transport
+
+    def timeout(url, body):
+        calls.append(url)
+        return replace(transport(url, body), payload={},
+                       error="OpenRouter 連線失敗或逾時，請求結果不明")
+    monkeypatch.setattr(stage_two, "simulated_transport", timeout)
+    data = bundle()
+    def run():
+        return run_web_review(data, BOTH, 5, tmp_path, {}, simulated=True, retry_errors=True,
+                              retry_direct_errors=True)[0]
+    assert set(statuses(run()).values()) == {"api_error"}
+    first = len(calls)
+    assert first > 0 and set(statuses(run()).values()) == {"api_error"}
+    assert len(calls) == first
+
+
+def test_full_download_keeps_both_model_inputs_outputs_and_hashes(tmp_path, monkeypatch, service):
+    from src.result_table import full_review_bytes
+    service.down = False
+    text = "Complete source. " * 2500
+    def source(self, case, reference, **kw):
+        return replace(offline_abstract(self, case, reference), text=text, basis=EvidenceBasis.FULL_TEXT)
+    monkeypatch.setattr(stage_two.OfflineProvider, "retrieve", source)
+    review, _ = run_web_review(bundle(), BOTH, 5, tmp_path, {}, simulated=True)
+    rows = [{"來源文字": text}, {"判斷結果": "待人工核對"}]
+    assert text not in rows_to_csv_bytes(rows).decode("utf-8-sig")
+    saved = json.loads(full_review_bytes(review, WEB_JEV, rows))
+    assert saved["full_rows"] == rows and saved["cases"] == review["cases"]
+    assert {r["variant"] for r in saved["results"]} == set(BOTH)
+    for row in saved["results"]:
+        model = row["model_result"]
+        assert model["input"]["evidence"] == text == row["evidence"]["text"]
+        assert model["raw_response"] and model["input_sha256"] and model["source_sha256"]
+        assert row["label"] and model["input"]["reference_number"]
+
+
+def test_supplement_given_initial_and_publication_date():
+    raw = "Katz, E. (1973). Uses and gratifications research."
+    page = KATZ.title + "\nElihu Katz\nPublished 1973\nAbstract"
+    assert _front_matter_match(page, KATZ, raw) == "title_author"
+    assert not _front_matter_match(page.replace("Elihu", "Jane"), KATZ, raw)
+    assert not _front_matter_match(page.replace("Published", "Published 1978\nReceived"), KATZ, raw)

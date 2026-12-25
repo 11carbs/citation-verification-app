@@ -412,14 +412,16 @@ class RequestsClient:
 
 
 _SENTENCE_END = re.compile(r"""[.。!?！？][\s"’”')\]]*$""")
-# A notice counts only right after a finished sentence, so a clipped body never matches.
+# Only a terminal metadata list or a recognized rights notice may follow
+# a complete sentence. Never accept a marker followed by more prose.
 _ABSTRACT_NOTICE = re.compile(
     r"""(?P<end>[.。!?！？]["’”')\]]{0,3})\s{0,20}(?:"""
-    r"""[(\[]?(?:APA\s)?PsycInfo\sDatabase\sRecord\b"""
-    r"""|(?:Copyright|\(c\))[^.]{0,20}(?:19|20)\d{2}\b"""
-    r"""|©"""
-    r"""|(?:Key\s?words(?:\sand\sphrases)?|Index\sTerms|JEL(?:\s(?:Classification|Codes?))?|關鍵詞|關鍵字|关键词)\s?[:：—-]"""
-    r""")""", re.I)
+    r"""(?:Key\s?words(?:\sand\sphrases)?|Index\sTerms|JEL(?:\s(?:Classification|Codes?))?|關鍵詞|關鍵字|关键词)\s?[:：—-]\s*"""
+    r"""[\w/-]+(?: [\w/-]+){0,3}(?:\s*[,;，；]\s*[\w/-]+(?: [\w/-]+){0,3}){0,24}"""
+    r"""|\(PsycInfo Database Record \(c\) \d{4} APA, all rights reserved\)"""
+    r"""|(?:Copyright\s*(?:©|\(c\))?|©|\(c\))\s*(?:19|20)\d{2}"""
+    r"""(?:\s+(?:The Authors?|Elsevier(?: Ltd| Inc)?|(?-i:[A-Z][\w&-]*(?: [A-Z][\w&-]*){0,4})))?"""
+    r"""(?:,? all rights reserved)?)(?:\s*)\Z""", re.I)
 
 
 def _ends_complete(abstract: str) -> bool:
