@@ -75,6 +75,25 @@ def acl_anthology_id(doi: str) -> str:
     return legacy.upper() if legacy else match["current"]
 
 
+_ACL_PAPER_PATH = re.compile(
+    r"/(?:anthology/)?(?:[A-Z]/[A-Z]\d{2}/)?(?P<id>[A-Z]\d{2}-\d{4}|\d{4}\.[a-z0-9]+-[a-z0-9]+\.\d+)(?:v\d+)?(?:\.pdf|/)?")
+
+
+def acl_anthology_paper(url: object) -> str:
+    """Return the Anthology ID of a paper URL on the current or a former Anthology host."""
+    if not isinstance(url, str):
+        return ""
+    try:
+        target = urlsplit(url)
+        host = (target.hostname or "").removeprefix("www.")
+    except ValueError:
+        return ""
+    if host not in {"aclanthology.org", "anthology.aclweb.org", "aclweb.org"}:
+        return ""
+    match = _ACL_PAPER_PATH.fullmatch(target.path)
+    return match["id"] if match else ""
+
+
 class AbstractHTML(HTMLParser):
     """Extract bibliographic meta tags and the ACL publisher's abstract block."""
 

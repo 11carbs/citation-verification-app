@@ -190,7 +190,7 @@ def publication_conflict(raw, record, meta):
         authors = record.get("author") or []
         if authors and meta.first_author:
             family = authors[0].get("family") or authors[0].get("name")
-            if family and not _first_matches(meta.first_author, authors[0]):
+            if family and not first_author_matches(meta.first_author, authors[0]):
                 return "第一作者不符"
     edition = edition_number(raw)
     actual = str(record.get("edition-number") or "").strip()
@@ -200,7 +200,7 @@ def publication_conflict(raw, record, meta):
     return ""
 
 
-def _first_matches(name, author):
+def first_author_matches(name, author):
     """Compare a cited first author with a Crossref author record.
 
     Entries write the same person as ``Dai``, ``Z. Dai``, ``Zihang Dai`` (ACL) or
@@ -237,7 +237,7 @@ def matches_main_title(meta, record):
         return False
     authors = record.get("author") or []
     first = authors[0] if authors and isinstance(authors[0], dict) else {}
-    if not _first_matches(meta.first_author, first):
+    if not first_author_matches(meta.first_author, first):
         return False
     years = _publication_years(record)
     return bool(meta.publication_year and meta.publication_year in years)
@@ -351,7 +351,7 @@ def match_reference(
     # 完整姓名已與候選的第一作者相符時，不需要再靠單一 token 比對。
     authors = item.get("author")
     first = authors[0] if isinstance(authors, list) and authors and isinstance(authors[0], dict) else {}
-    same_first_author = _first_matches(meta.first_author, first)
+    same_first_author = first_author_matches(meta.first_author, first)
     if not surnames and not same_first_author:
         return replace(
             base, status=MatchStatus.AUTHOR_MISMATCH,

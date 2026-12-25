@@ -18,6 +18,8 @@ from src.schemas import EvidenceBasis
 
 
 SNAPSHOT_VERSION = "stage-two-evidence.v2"
+# The acquired PDF or its publisher page confirmed the cited publication without Crossref.
+VERIFIED_PUBLICATION = "verified_publication"
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_EVIDENCE_CHARS = 60_000
 MAX_CLAIM_CHARS = 20_000
