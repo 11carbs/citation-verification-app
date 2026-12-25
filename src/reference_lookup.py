@@ -114,6 +114,64 @@ def same_name(left: str, right: str) -> bool:
     return bool(a & b)
 
 
+_NAME_SUFFIX = re.compile(r"[\s,]+(?:Jr|Sr|II|III|IV|et\s+al)\.?$", re.I)
+
+
+def _name_key(name: str) -> tuple[str, str]:
+    """(surname, given names) for "Zihang Dai", "Dai, Z.", "Z. Dai", "Dai ZH" and "John Smith Jr."."""
+    name = _NAME_SUFFIX.sub("", name.strip())
+    family, comma, given = name.partition(",")
+    if not comma:
+        parts = name.split()
+        if len(parts) > 1 and re.fullmatch(r"[A-Z]{1,3}", parts[-1]):
+            family, given = " ".join(parts[:-1]), " ".join(parts[-1])
+        else:
+            family, given = parts[-1] if parts else "", " ".join(parts[:-1])
+    return family, fold_text(given)
+
+
+def _given_conflict(left: str, right: str) -> bool:
+    """Initials only have to agree with the other name; two full given names have to be the same."""
+    a, b = left.split(), right.split()
+    if not a or not b:
+        return False
+    if len(a[0]) == 1 or len(b[0]) == 1:
+        return a[0][0] != b[0][0]
+    return a[0] != b[0] and "".join(a) != "".join(b)
+
+
+def same_person(cited: str, indexed: object) -> bool:
+    """Compare first authors across name orders: same surname, and no conflicting given name."""
+    if not cited or not isinstance(indexed, str) or not indexed:
+        return False
+    if same_name(cited, indexed):
+        return True
+    cited, indexed = (_NAME_SUFFIX.sub("", name.strip()) for name in (cited, indexed))
+    # A cited entry may hold a compound surname alone: "van der Berg", "García Márquez".
+    size = len(cited.split())
+    if size and same_name(cited, " ".join(indexed.split()[-size:])):
+        return True
+    (family, given), (other, names) = _name_key(cited), _name_key(indexed)
+    return same_name(family, other) and not _given_conflict(given, names)
+
+
+def cited_first_author(first_author: str, raw: str) -> str:
+    """APA parsing keeps the surname alone; restore the given name printed in "Zhang, J." or "Zhang, Jing"."""
+    name = first_author.strip()
+    # Only a surname, alone or with particles ("van der Berg"). "K. He, X. Zhang" lists two people.
+    if name and "," not in name and (len(name.split()) == 1 or name[0].islower()):
+        found = re.search(r"(?<!\w)" + re.escape(name) + r",\s*([A-Z][\w-]*)", raw[:300])
+        if found:
+            return f"{name}, {found[1]}"
+    return name
+
+
+def distinctive_title(title: str) -> bool:
+    """A title such as "Introduction" does not identify a work, even with the author."""
+    text = normalize_title(title)
+    return len(text.split()) >= 2 and len(text) >= 12 or len(re.findall(r"[\u3400-\u9fff]", text)) >= 6
+
+
 def crossref_main_title(record: dict) -> str:
     values = record.get("title")
     return values[0].strip() if isinstance(values, list) and values and isinstance(values[0], str) else ""

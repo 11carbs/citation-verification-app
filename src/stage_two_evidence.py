@@ -22,8 +22,8 @@ from src.abstract_sources import ARXIV_ID, AbstractHTML, abstract_problem, acl_a
 from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
-from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_main_title, crossref_title, fold_text, normalize_title, same_name, title_similarity
-from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference, first_author_matches, matches_main_title as _matches_main_title, publication_conflict
+from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_main_title, crossref_title, cited_first_author, distinctive_title, fold_text, normalize_title, same_name, same_person, title_similarity
+from src.reference_matching import REJECTED_CROSSREF_TYPES, edition_number, match_reference, first_author_matches, matches_main_title as _matches_main_title, publication_conflict
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
 from src.reference_matching import match_unregistered_doi
@@ -40,6 +40,10 @@ DOI_HANDLES = "https://doi.org/api/handles"
 SEARCH_TITLE_WHEN_DOI_UNREGISTERED = True
 # Older arXiv editions to compare when a paper was renamed after being cited.
 MAX_ARXIV_EDITIONS = 5
+# True：書目資料庫未能確認、首頁也沒印出版資訊的 arXiv 全文，只要首頁印有完整篇名、
+# 且第一作者列在作者欄第一位，就當成書目那一篇，並註明是 arXiv 版本。
+# False：這種全文一律維持「來源身分無法確認」。
+ACCEPT_ARXIV_FRONT_PAGE = True
 # These venues publish without Crossref records, so a failed Crossref match says
 # nothing about the paper. Their PDFs print the venue and year on page one instead.
 # Each entry pairs the bibliography wording with that printed statement.
@@ -230,6 +234,75 @@ def _printed_publication(meta, raw, full):
         if venue.search(cited):
             return next((found[0] for found in statement.finditer(page) if int(found[1]) == year), "")
     return ""
+
+
+_FRONT_END = re.compile(r"^\W*(?:(?:\d+|[IVX]+)[.)]?\s+)?(?:abstract|a b s t r a c t|introduction|summary|related work|background|"
+                        r"keywords?|references|摘要|緒論|前言)\b", re.I)
+_REVIEW = re.compile(r"\b(?:book reviews?|reviewed by|(?:comment(?:s|ary)?|notes?) on|(?:review|discussion|replication|reproduction|summary) of|"
+                     r"replication|reproducibility|supplement(?:ary|al)?|appendix|reply to|response to|erratum|corrigendum|retraction)\b", re.I)
+
+
+def _arxiv_front_page(meta, raw, full):
+    """True when an arXiv PDF is the cited work, for entries that no registry confirms.
+
+    A mention is not enough: reviews, comments and citing papers print the same title and names.
+    The full title has to stand on its own lines, followed by a byline that starts with the first author.
+    """
+    if not ACCEPT_ARXIV_FRONT_PAGE or meta.doi or meta.arxiv_id or not meta.publication_year:
+        return False
+    posted = re.match(r"(\d{2})\d{2}\.", arxiv_locator(full.resolved_url or full.url))
+    # Papers are cited from the year before posting to a few years after it, when the venue publishes them.
+    if not posted or not -1 <= meta.publication_year - (2000 + int(posted[1])) <= 3:
+        return False
+    if re.search(r"\bworkshop\b", full.first_page or full.markdown[:3000], re.I) and not re.search(r"\bworkshop\b", raw, re.I):
+        return False
+    author = cited_first_author(meta.first_author or "", raw)
+    title = fold_text(meta.title).replace(" ", "")
+    if not author or not distinctive_title(meta.title):
+        return False
+    lines = [line.strip(" #*_\t") for line in re.sub(r"<!--.*?-->", "\n", full.markdown[:12_000], flags=re.S)[:6000].splitlines()]
+    opening = []
+    for line in filter(None, lines):
+        if opening and _FRONT_END.match(line):
+            break
+        opening.append(line)
+    opening = opening[:60]
+    header = "\n".join(opening)
+    if _REVIEW.search(header) and not _REVIEW.search(meta.title):
+        return False
+    edition = edition_number(header)
+    if edition != edition_number(raw):
+        return False
+    # The title comes first on a paper; further down the same words are a heading or a citation.
+    for start in range(min(len(opening), 10)):
+        for end in range(start + 1, min(start + 5, len(opening)) + 1):
+            text = " ".join(opening[start:end])
+            # Folding drops "+" and "#", which tell C++ from C#.
+            if (fold_text(text).replace(" ", "") == title and re.findall(r"[+#]", text) == re.findall(r"[+#]", meta.title)
+                    and _byline_starts_with(author, opening[end:end + 6])):
+                return True
+    return False
+
+
+def _byline_starts_with(author, lines):
+    """The first author leads the byline; the name may carry affiliation marks: "Dai12", "Shahamτ"."""
+    byline = re.sub(r"^\W*(?:authors?|(?:alphabetic(?:al)? )?author list)\b\s*:?[\s*∗]*", "", " \n ".join(lines), flags=re.I)
+    first = re.split(r"[,;，；、&\n\d*∗⋆†‡§¶♠♣♥♦⇤]|\band\b", byline.strip(" *∗"), maxsplit=1)[0].strip()
+    if re.search(r"^by\b|\bet\s+al\b", first, re.I):
+        return False  # "T, by the cited author" and "Author et al." name a work under discussion.
+    # A letter used as an affiliation mark sticks to the name: "HonovichT", "Shahamτ".
+    words = [re.sub(r"(?<=[a-zß-ÿ])[A-Z\u0370-\u03ff]$", "", word) for word in first.split()]
+    known = set(fold_text(author).split())
+    for size in range(1, min(len(words), 5) + 1):
+        name = " ".join(words[:size])
+        if same_name(author, name):
+            return True
+        # Without a separator the next author follows directly: "Jane Doe Alice Smith". Only one unknown
+        # given name may precede the surname; any other word has to be an initial or part of the cited name.
+        middle = [fold_text(word) for word in words[1:size - 1]]
+        if size > 1 and same_person(author, name) and all(len(word) <= 1 or word in known for word in middle):
+            return True
+    return False
 
 
 class LegacyEvidenceProvider:
@@ -580,7 +653,11 @@ class LegacyEvidenceProvider:
                         notes.append("已由 ACL Anthology 官方頁核對篇名、第一作者及年份")
                     else:
                         paper_id = ""
-                    if printed or paper_id:
+                    preprint = not printed and not paper_id and _arxiv_front_page(meta, case.ref_raw, full)
+                    if preprint:
+                        notes.append("書目資料庫未能確認這條書目，已用首頁的完整篇名與第一作者核對；"
+                                     "來源為 arXiv 版本，未確認與書目所列出版版本完全相同")
+                    if printed or paper_id or preprint:
                         counted_as, acquisition = "linked_to_checked_reference", VERIFIED_PUBLICATION
                 if requested_version and (not full.resolved_url or full_relation != "matched"):
                     counted_as = "source_version_unverified"

@@ -72,7 +72,9 @@ def provider_for(full, page=None):
 
 @pytest.mark.parametrize("statement, accepted", [
     ("Published as a conference paper at ICLR 2022", True), ("Preprint", False)])
-def test_only_a_confirmed_publication_reaches_the_judges(statement, accepted):
+def test_only_a_confirmed_publication_reaches_the_judges(monkeypatch, statement, accepted):
+    # 嚴格規則；預設的 arXiv 首頁核對見 tests/test_arxiv_front_page.py
+    monkeypatch.setattr("src.stage_two_evidence.ACCEPT_ARXIV_FRONT_PAGE", False)
     full = FullTextResult(FullTextStatus.GOT_FULL_TEXT, BODY, "oa_pdf", "https://arxiv.org/pdf/2108.12409",
                           resolved_url="https://arxiv.org/pdf/2108.12409",
                           first_page=f"{statement}\n{TITLE}\nOfir Press\nAbstract")
