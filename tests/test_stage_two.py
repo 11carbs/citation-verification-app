@@ -98,7 +98,8 @@ def test_all_variants_use_one_q1_and_one_frozen_evidence_and_b_receives_only_tit
         "citation_support"
     ]["criteria"]
     call = transport.calls[0]
-    assert json.loads(call["messages"][1]["content"]) == {"claim": CASE.claim_text, "title": REFERENCE.title}
+    assert json.loads(call["messages"][1]["content"]) == {
+        "claim": CASE.claim_text, "title": REFERENCE.title, "reference_number": 1}
     assert call["plugins"] == [{"id": "web", "enabled": False}]
     assert "tools" not in call
     runner.run_case(inputs[0], VARIANTS)
@@ -327,20 +328,21 @@ def test_new_b_rejects_unexpected_tool_use():
     assert "label" not in result
 
 
-@pytest.mark.parametrize(("score", "label"), [
-    (0.10, "unsupported"), (0.395, "unsupported"), (0.40, "uncertain"),
-    (0.695, "uncertain"), (0.70, "supported"), (0.99, "supported"),
+@pytest.mark.parametrize(("native", "label"), [
+    ("F", "unsupported"), ("U", "uncertain"), ("T", "supported"),
 ])
-def test_direct_score_classification_uses_original_precision(score, label):
+def test_direct_classification(native, label):
     def transport(endpoint, body):
         assert json.loads(body["messages"][1]["content"]) == {"claim": CASE.claim_text, "title": REFERENCE.title}
-        assert body["response_format"]["json_schema"]["schema"]["required"] == ["support_score"]
-        return ApiResponse({"choices": [{"message": {"content": json.dumps({"support_score": score})}}]}, {})
+        schema = body["response_format"]["json_schema"]["schema"]
+        assert schema["required"] == ["classification"]
+        assert schema["properties"]["classification"]["enum"] == ["T", "F", "U"]
+        content = json.dumps({"classification": native})
+        return ApiResponse({"choices": [{"finish_reason": "stop", "message": {"content": content}}]}, {})
 
     result = StageTwoModels(transport).llm(CASE.claim_text, REFERENCE.title)
-    assert result["status"] == "completed"
-    assert result["score"] == result["raw_score"] == score
-    assert result["label"] == label
+    assert result["status"] == "completed" and result["native_label"] == native
+    assert "score" not in result and result["label"] == label
 
 
 @pytest.mark.parametrize("content", [
@@ -348,8 +350,8 @@ def test_direct_score_classification_uses_original_precision(score, label):
     '{"support_score":NaN}', '{"support_score":"0.8"}', '{"classification":"supported"}',
     '{"support_score":0.8,"classification":"supported"}',
 ])
-def test_direct_score_rejects_invalid_responses(content):
-    response = ApiResponse({"choices": [{"message": {"content": content}}]}, {})
+def test_direct_rejects_invalid_responses(content):
+    response = ApiResponse({"choices": [{"finish_reason": "stop", "message": {"content": content}}]}, {})
     result = StageTwoModels(lambda endpoint, body: response).llm(CASE.claim_text, REFERENCE.title)
     assert result["status"] == "api_error"
     assert "score" not in result and "label" not in result

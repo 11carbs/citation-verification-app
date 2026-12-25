@@ -103,7 +103,7 @@ _DOI_RESOLVER_HOSTS = ("doi.org", "dx.doi.org", "doi.wiley.com")
 # APA／Harvard：「作者 (年份). 篇名. 出處」。年份在括號裡，是真實語料裡最常見的
 # 作者年份制寫法（7,294 筆實測佔 32%，ACL 那種裸年份只有 1%）。
 _PAREN_YEAR_RE = re.compile(
-    r"^(?P<authors>.{3,250}?)\(\s*(?P<year>(?:19|20)\d{2})[a-z]?\s*\)\s*[.,:]?\s*"
+    r"^(?P<authors>.{3,1800}?)\(\s*(?P<year>(?:19|20)\d{2})[a-z]?\s*\)\s*[.,:]?\s*"
     r"(?P<title>.{5,400}?)[.?!](?:\s|$)",
     re.DOTALL,
 )
@@ -134,6 +134,7 @@ class ReferenceMetadata:
     parse_note: str = ""
     first_author: str = ""
     publication_year: int | None = None
+    venue: str = ""
 
     @property
     def has_identifier(self) -> bool:
@@ -323,6 +324,12 @@ def extract_reference_metadata(ref_raw: str) -> ReferenceMetadata:
                 first_author = _first_author(match.group("authors"))
                 publication_year = int(match.group("year"))
                 break
+    from src.reference_title import apa_periodical
+    journal_title, venue = apa_periodical(body) if paren_year else ("", "")
+    if journal_title:
+        title, title_style = journal_title, "paren-year"
+        first_author = _first_author(paren_year.group("authors"))
+        publication_year = int(paren_year.group("year"))
     if not first_author or publication_year is None:
         # 篇名有沒有抽到都要給出驗證用的證據
         fallback_author, fallback_year = _authors_and_year(body)
@@ -347,7 +354,7 @@ def extract_reference_metadata(ref_raw: str) -> ReferenceMetadata:
         doi=doi,
         url=_clean(url_match.group(0)) if url_match else "",
         arxiv_id=arxiv_id,
-        parse_note="；".join(notes),
+        parse_note="；".join(notes), venue=venue,
         first_author=first_author,
         publication_year=publication_year,
     )

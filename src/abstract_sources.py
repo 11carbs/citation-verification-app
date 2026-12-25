@@ -54,6 +54,11 @@ def abstract_problem(value: object) -> str:
     if not isinstance(value, str) or not any(char.isalpha() for char in value):
         return "未提供可用摘要"
     text = clean_text(value).strip().casefold()
+    if (re.match(r"^\(\d{4}\)\.\s", text) and
+            re.search(r"\b(?:vol\.|pp\.|no\.)\s*\d", text)):
+        return "摘要欄只有出版書目"
+    if re.search(r"making sure you.re not a bot|protected by anubis|verify you are human", text):
+        return "摘要欄為驗證頁"
     if text.rstrip(".") in {"no abstract available", "abstract unavailable", "abstract not available", "no abstract"}:
         return "摘要欄僅有狀態提示"
     if text.endswith(("...", "…", "[truncated]", "[摘要截斷]", "read more", "show more")):
@@ -76,6 +81,7 @@ class AbstractHTML(HTMLParser):
     def __init__(self, html: str) -> None:
         super().__init__()
         self.metadata: dict[str, str] = {}
+        self.pdf_links: set[str] = set()
         self.authors: list[str] = []
         self._divs = 0
         self._parts: list[str] = []
@@ -83,6 +89,11 @@ class AbstractHTML(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
+        if tag == "a" and (href := values.get("href")):
+            if values.get("type") == "application/pdf" or (
+                    href.lower().split("?")[0].endswith(".pdf") and
+                    ("download" in values or "download" in (values.get("title") or "").lower())):
+                self.pdf_links.add(href)
         if tag == "meta" and values.get("content"):
             name = values.get("name") or values.get("property") or ""
             self.metadata.setdefault(name, values["content"])

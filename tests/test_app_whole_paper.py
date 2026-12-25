@@ -113,7 +113,7 @@ def test_an_unreadable_upload_never_falls_back_to_the_pasted_demo_text(tmp_path,
     assert app.session_state["paper_extraction"] is None
 
 
-def test_comparing_shows_four_summary_cards_and_the_per_row_table(tmp_path, monkeypatch):
+def test_comparing_shows_tfu_summary_cards_and_the_per_row_table(tmp_path, monkeypatch):
     app = uploaded(tmp_path, monkeypatch, claims=2)
 
     start_button(app).click().run()
@@ -122,13 +122,13 @@ def test_comparing_shows_four_summary_cards_and_the_per_row_table(tmp_path, monk
     assert app.session_state["paper_review"] is not None
     page = "\n".join(texts(app, "markdown"))
     summary_cards = [text for text in texts(app, "markdown") if "font-size:2.4rem" in text]
-    assert len(summary_cards) == 4
-    assert all(name in "\n".join(summary_cards) for name in ("總計", "正確", "錯誤", "無法查核"))
+    assert len(summary_cards) == 5
+    assert all(name in "\n".join(summary_cards) for name in ("總計", "支持", "不支持", "資訊不足", "無法查核"))
     assert all(name not in "\n".join(summary_cards) for name in ("輕微錯誤", "嚴重錯誤"))
-    for name in ("總計", "確定支持", "輕微錯誤", "嚴重錯誤", "無法查核"):
+    for name in ("總計", "支持", "不支持", "資訊不足", "無法查核"):
         assert name in page
     # 逐筆表是自己畫的 HTML 表，四個欄位名稱都要在
-    for column in ("判斷結果", "引用句", "被引文獻", "來源證據"):
+    for column in ("判斷結果", "引用句", "被引文獻", "查核依據"):
         assert column in page
     assert any("下載結果" in button.label for button in app.download_button)
 
@@ -175,7 +175,7 @@ def test_the_old_pasted_flow_still_runs_when_no_paper_is_uploaded(tmp_path, monk
     start_button(app).click().run()
 
     assert not app.exception
-    assert app.session_state["show_results"] is True
+    assert app.session_state["pasted_review"]["results"]
 
 
 def test_a_second_paper_with_the_same_filename_replaces_the_first(tmp_path, monkeypatch):
@@ -229,15 +229,25 @@ def test_references_found_but_nothing_paired_says_so_instead_of_blaming_the_file
     assert not any("未擷取到參考文獻" in text for text in warnings)
 
 
-def test_method_b_displays_its_title_based_classification(tmp_path, monkeypatch):
+def mock_verified_abstract(monkeypatch):
+    from scripts.stage_two import OfflineProvider
+    from src.stage_two_inputs import EvidenceSnapshot
+    from src.schemas import EvidenceBasis
+
+    monkeypatch.setattr(OfflineProvider, "retrieve",
+                        lambda *args: EvidenceSnapshot(EvidenceBasis.ABSTRACT, "Complete test abstract."))
+
+
+def test_method_b_displays_its_source_based_classification(tmp_path, monkeypatch):
+    mock_verified_abstract(monkeypatch)
     app = uploaded(tmp_path, monkeypatch)
     start_button(app).click().run()
 
-    next(radio for radio in app.radio if radio.label == "判斷方法").set_value("llm-direct").run()
+    next(radio for radio in app.radio if radio.label == "判斷方法").set_value("gpt-source-tfu").run()
 
     assert not app.exception
-    assert any("分數 0.55" in text for text in texts(app, "markdown"))
-    assert any(tab.label == "不確定 1" for tab in app.tabs)
+    assert any("分類：U" in text for text in texts(app, "markdown"))
+    assert any(tab.label == "資訊不足 1" for tab in app.tabs)
     assert any(tab.label == "無法查核 0" for tab in app.tabs)
 
 
@@ -389,8 +399,8 @@ def multi_citation_pdf():
         return pdf.tobytes()
 
 
-def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monkeypatch):
-    """整句送的話，只講到半句的那幾篇必然被判成不支持。"""
+def test_both_methods_receive_original_sentence_and_target(tmp_path, monkeypatch):
+    mock_verified_abstract(monkeypatch)
     app = opened(tmp_path, monkeypatch)
     paper_uploader(app).set_value(("multi.pdf", multi_citation_pdf(), "application/pdf")).run()
     assert not app.exception
@@ -399,13 +409,15 @@ def test_a_sentence_citing_two_papers_is_judged_clause_by_clause(tmp_path, monke
 
     originals = app.session_state["paper_original_claims"]
     assert originals, "一句引兩篇卻沒有切出子句"
-    sent = {row["case"]["claim_text"] for row in app.session_state["paper_review"]["results"]}
-    assert len(sent) > 1, f"兩筆配對送出了同一段文字：{sent}"
-    assert all(len(text) < len(next(iter(originals.values()))) for text in sent)
+    for row in app.session_state["paper_review"]["results"]:
+        original = originals[row["case"]["pair_id"]]
+        assert row["case"]["claim_text"] == original
+        if row["variant"] == "gpt-source-tfu":
+            assert row["model_result"]["input"]["claim"] == original
+            assert row["model_result"]["input"]["reference_number"] == row["case"]["citation_marker"].strip("()")
 
 
-def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch):
-    """切點可能切錯，原句一定要並陳，人工才查得出來。"""
+def test_the_original_sentence_is_shown_for_both_methods(tmp_path, monkeypatch):
     from src import claim_scope, result_table, stage_two_inputs
 
     scope_calls, downloads = [], []
@@ -428,14 +440,19 @@ def test_the_original_sentence_is_shown_next_to_the_clause(tmp_path, monkeypatch
 
     assert not app.exception
     page = "\n".join(texts(app, "markdown"))
-    assert "原句：" in page
+    assert "送進比對：" in page
     assert any("一句引多篇" in text for text in texts(app, "caption"))
     assert len(scope_calls) == 1, "主畫面不能再切一次，也不能略過共用入口"
     originals = app.session_state["paper_original_claims"]
     assert all(pair["claim_text"] == originals[pair["pair_id"]] for pair in scope_calls[0]["ready_pairs"])
     rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
+    assert rows and all(row["引用句"] == originals[row["pair_id"]] for row in rows)
+    assert "分數" not in rows[0]
+    app.radio(key="paper_method").set_value("gpt-source-tfu").run()
+    rows = list(csv.DictReader(StringIO(downloads[-1].decode("utf-8-sig"))))
     assert rows and all(row["原句"] == originals[row["pair_id"]] for row in rows)
-    assert all(row["引用句"] != row["原句"] for row in rows)
+    assert all(row["引用句"] == row["原句"] for row in rows)
+    assert "分數" not in rows[0]
 
 
 def cap_paper_bytes(claims=8):
@@ -487,3 +504,55 @@ def test_a_cap_the_user_typed_survives_a_batch_change_but_is_flagged(monkeypatch
 
     assert app.number_input(key="paper_request_cap").value == 30, "蓋掉了使用者自己填的上限"
     assert any("低於" in warning.value for warning in app.warning), "沒有提醒上限太低"
+
+
+def test_public_review_uses_whole_paper_and_keeps_request_limit(tmp_path, monkeypatch):
+    from src import stage_two_web
+
+    monkeypatch.delenv("CITATION_TEST_MODE")
+    calls = []
+
+    def check_request(payload, methods, batch, *args, **kwargs):
+        calls.append((batch, kwargs["request_cap"], kwargs["simulated"]))
+        raise ValueError("測試停止")
+
+    monkeypatch.setattr(stage_two_web, "run_web_review", check_request)
+    app = opened(tmp_path, monkeypatch)
+    assert app.button[0].disabled and len(app.file_uploader) == 1
+    doc = Document()
+    for i in range(6):
+        doc.add_paragraph(f"Training task {i} (Writer, 2024).")
+    doc.add_heading("References", 1)
+    doc.add_paragraph(f"Writer, A. (2024). {TITLE}. https://doi.org/{DOI}")
+    data = BytesIO()
+    doc.save(data)
+    app.file_uploader[0].set_value(("paper.docx", data.getvalue(), "application/octet-stream")).run()
+    assert not app.exception and not app.number_input and not app.checkbox
+    assert not any("JSON" in widget.label for widget in app.file_uploader)
+    next(b for b in app.button if b.label == "開始查核").click().run()
+    assert calls == [(6, 54, False)]
+    assert "測試停止" in texts(app, "error")
+
+
+def test_supplements_for_several_references_are_kept_together(tmp_path, monkeypatch):
+    app = uploaded(tmp_path, monkeypatch, claims=2)
+
+    def supplement():
+        return next(box for box in app.file_uploader if box.label == "被引文獻全文")
+
+    choice = next(box for box in app.selectbox if box.label == "被引文獻對應書目")
+    refs = list(app.session_state["paper_bundle"].ready_pairs)
+    first, second = (pair.reference.ref_id for pair in refs)
+    supplement().set_value(("one.txt", b"one", "text/plain")).run()
+    assert set(app.session_state["paper_uploads"]) == {first}
+    choice.select(second).run()
+    supplement().set_value(("two.txt", b"two", "text/plain")).run()
+    assert not app.exception
+    assert {k: f.name for k, f in app.session_state["paper_uploads"].items()} == {first: "one.txt", second: "two.txt"}
+
+    next(button for button in app.button if button.label == "移除").click().run()
+    assert set(app.session_state["paper_uploads"]) == {second}
+    start_button(app).click().run()
+    assert not app.exception
+    sent = app.session_state["paper_review"]["manifest"]["settings"]["manual_upload"]
+    assert [entry[:2] for entry in sent] == [[second, "two.txt"]]

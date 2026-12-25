@@ -66,13 +66,13 @@ def test_page_runs_and_reuses_existing_results(extension, monkeypatch, tmp_path)
     review.click().run()
     assert not app.exception
     outcome, csv_data, replayed = app.session_state["stage_two_web_result"]
-    assert {row["status"] for row in outcome["results"]} == {"title_only", "completed"}
-    assert len(calls) == 3 and csv_data and not replayed
+    assert {row["status"] for row in outcome["results"]} == {"unverifiable", "completed"}
+    assert len(calls) == 2 and csv_data and not replayed
     app.run()
-    assert len(calls) == 3
+    assert len(calls) == 2
     review = next(button for button in app.button if button.label == "開始／續跑查核")
     review.click().run()
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_replay_binds_original_to_saved_result_without_models(tmp_path):
@@ -380,7 +380,7 @@ def test_every_worker_shares_the_same_429_cooldown(tmp_path, monkeypatch):
     class OfflineProvider:
         """站在 UploadEvidenceProvider 的位置，完全不連網。"""
 
-        def __init__(self, resolver, upload, *, retriever, private_scope):
+        def __init__(self, resolver, upload, *, complete_source):
             pass
 
         def prepare(self, case):
@@ -427,7 +427,7 @@ def test_direct_request_reused_across_limits_and_output_roots(tmp_path, monkeypa
     assert extended["summary"]["api"]["reused_model_calls"] == 1
     assert len(calls) == 2
     assert {frozenset(json.loads(body["messages"][1]["content"])) for body in calls} == {
-        frozenset({"claim", "title"})
+        frozenset({"claim", "title", "reference_number"})
     }
     replay = checked_replay(json.dumps(extended).encode(), bundle)
     assert replay["summary"]["efficiency"] == extended["summary"]["efficiency"]

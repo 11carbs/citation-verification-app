@@ -35,6 +35,7 @@ from email.utils import parsedate_to_datetime
 import re
 from threading import Lock
 import time
+import unicodedata
 from typing import Protocol
 from urllib.parse import quote, urlsplit
 
@@ -91,6 +92,42 @@ def normalize_title(title: str) -> str:
     if not isinstance(title, str):
         return ""
     return " ".join("".join(char if char.isalnum() else " " for char in clean_text(title).casefold()).split())
+
+
+_LETTERS = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe", "ß": "ss"})
+
+
+def fold_text(value: str, *, german: bool = False) -> str:
+    """Normalize spelling variants only: accents, "&"/"and" and letters without a decomposition."""
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFC", clean_text(value)).casefold().replace("&", " and ")
+    if german:
+        text = text.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+    text = unicodedata.normalize("NFKD", text.translate(_LETTERS))
+    return normalize_title("".join(char for char in text if not unicodedata.combining(char)))
+
+
+def same_name(left: str, right: str) -> bool:
+    """Compare names while treating Müller, Muller and Mueller as one spelling."""
+    a, b = ({fold_text(value), fold_text(value, german=True)} - {""} for value in (left, right))
+    return bool(a & b)
+
+
+def crossref_main_title(record: dict) -> str:
+    values = record.get("title")
+    return values[0].strip() if isinstance(values, list) and values and isinstance(values[0], str) else ""
+
+
+def crossref_title(record: dict) -> str:
+    def first(field):
+        values = record.get(field)
+        return values[0].strip() if isinstance(values, list) and values and isinstance(values[0], str) else ""
+
+    title, subtitle = first("title"), first("subtitle")
+    if title and subtitle and not normalize_title(title).endswith(normalize_title(subtitle)):
+        return title.rstrip(": ") + ": " + subtitle
+    return title
 
 
 def title_similarity(a: str, b: str) -> float:
@@ -243,6 +280,9 @@ class RequestsClient:
         self.wait_seconds += time.monotonic() - start
 
     def _wait_for_scholar(self, host: str, delay: float) -> bool:
+        if host == _CROSSREF_HOST and 0 < delay <= DEFAULT_RETRY_AFTER:
+            self._sleep(delay)
+            return True
         if host != _S2_HOST or not self._scholar_retry_available or delay > DEFAULT_RETRY_AFTER:
             return False
         self._scholar_retry_available = False
@@ -371,6 +411,23 @@ class RequestsClient:
         return " ".join(value.split())[:800]
 
 
+_SENTENCE_END = re.compile(r"""[.。!?！？][\s"’”')\]]*$""")
+# Only a terminal metadata list or a recognized rights notice may follow
+# a complete sentence. Never accept a marker followed by more prose.
+_ABSTRACT_NOTICE = re.compile(
+    r"""(?P<end>[.。!?！？]["’”')\]]{0,3})\s{0,20}(?:"""
+    r"""(?:Key\s?words(?:\sand\sphrases)?|Index\sTerms|JEL(?:\s(?:Classification|Codes?))?|關鍵詞|關鍵字|关键词)\s?[:：—-]\s*"""
+    r"""[\w/-]+(?: [\w/-]+){0,3}(?:\s*[,;，；]\s*[\w/-]+(?: [\w/-]+){0,3}){0,24}"""
+    r"""|\(PsycInfo Database Record \(c\) \d{4} APA, all rights reserved\)"""
+    r"""|(?:Copyright\s*(?:©|\(c\))?|©|\(c\))\s*(?:19|20)\d{2}"""
+    r"""(?:\s+(?:The Authors?|Elsevier(?: Ltd| Inc)?|(?-i:[A-Z][\w&-]*(?: [A-Z][\w&-]*){0,4})))?"""
+    r"""(?:,? all rights reserved)?)(?:\s*)\Z""", re.I)
+
+
+def _ends_complete(abstract: str) -> bool:
+    return bool(_SENTENCE_END.search(abstract) or _ABSTRACT_NOTICE.search(abstract, 40))
+
+
 class _Lookup:
     """One lookup run for one reference; collects notes along the way."""
 
@@ -382,6 +439,7 @@ class _Lookup:
         self.openalex_key = openalex_key
         self.ref_raw = ref_raw
         self.notes: list[str] = []
+        self.abstract_identity_checked = False
         self.found_without_abstract = False
         self.had_error = False
         self.scholar_unavailable = False
@@ -402,6 +460,12 @@ class _Lookup:
 
     def _usable_abstract(self, abstract: object, source: str) -> bool:
         problem = abstract_problem(abstract)
+        # Older indexes sometimes store a clipped opening paragraph as an
+        # abstract, without any explicit ellipsis. Never complete it ourselves.
+        # Notices and keyword lists after a complete abstract are not clipping.
+        if (not problem and source == "OpenAlex" and len(abstract) >= 200
+                and not _ends_complete(abstract)):
+            problem = "索引文字結尾不完整，無法確認為完整摘要"
         if not problem:
             return True
         self.notes.append(f"{source} 有相符書目，但{problem}")
@@ -630,8 +694,7 @@ class _Lookup:
         data = self._fetch_backup("Crossref", url)
         record = _record(data.get("message"))
         if record and doi_value(record.get("DOI")) == self.meta.doi:
-            titles = record.get("title")
-            title = titles[0] if isinstance(titles, list) and titles else ""
+            title = crossref_title(record)
             if title_similarity(self.meta.title, title) == 1.0:
                 self.publication_authors = _author_names([
                     f"{author.get('given') or ''} {author.get('family') or ''}".strip()
@@ -765,6 +828,16 @@ class _Lookup:
                     self.notes.append(f"OpenAlex 採用近似篇名（{similarity:.3f}），已核對第一作者及可用的出版年和版本")
                 else:
                     self.notes.append(f"OpenAlex 用{how}找到相符紀錄")
+                # Only a unique, independently corroborated record can rescue
+                # an unindexed citation. Never infer equivalence to a named edition.
+                if (not (self.meta.doi or self.meta.url or self.meta.arxiv_id or work.get("doi"))
+                        and self.meta.publication_year and self.meta.first_author
+                        and work.get("id") and not using_variant
+                        and self.meta.title and self.meta.title.casefold() == work.get("display_name", "").casefold()
+                        and not _openalex_arxiv_ids(work)
+                        and self._verify_openalex_title_variant(work, work["display_name"])):
+                    self.abstract_identity_checked = True
+                    self.notes.append("OpenAlex 唯一同名紀錄已核對第一作者及出版年")
                 self._note_indexed_abstract(abstract, "OpenAlex")
                 return self._result(SourceStatus.GOT_ABSTRACT, abstract, "openalex", work.get("id") or url)
             if code in (200, 404) and not candidates:
@@ -913,6 +986,7 @@ class ReferenceLookupAdapter:
             source_note="；".join(notes),
             abstract_source=found["abstract_source"],
             abstract_url=found["abstract_url"],
+            abstract_identity_checked=run.abstract_identity_checked,
             attempts=tuple(trace[trace_start:]) if isinstance(trace, list) else (),
         )
         if cache_scope is None or status == SourceStatus.GOT_ABSTRACT:

@@ -339,8 +339,7 @@ def test_api_failures_never_produce_keyword_only_evidence(failure):
     assert result.api_calls[-1]["error"] and result.api_calls[-1]["stage"] == "rerank"
 
 
-@pytest.mark.parametrize("fail", [False, True])
-def test_whole_paper_checkpoints_hybrid_audit_and_keeps_method_b_independent(monkeypatch, tmp_path, fail):
+def test_whole_paper_sends_the_complete_source_without_hybrid_calls(monkeypatch, tmp_path):
     from src import stage_two_web
 
     requests = []
@@ -349,21 +348,18 @@ def test_whole_paper_checkpoints_hybrid_audit_and_keeps_method_b_independent(mon
         pause_reason = ""
 
         def __init__(self, *args, **kwargs):
-            self.search = SearchAPI("rerank" if fail else None)
+            pass
 
         def __call__(self, endpoint, body):
             requests.append((endpoint, body))
-            if endpoint in {EMBED_URL, RERANK_URL}:
-                return self.search(endpoint, body)
+            assert endpoint not in {EMBED_URL, RERANK_URL}
             return simulated_transport(endpoint, body)
 
     def prepare(self, case):
         return PreparedReference(case.title, doi=case.doi, identity_status="crossref_doi", version="test")
 
-    text = "## Methods\n\nThe work used masked training on the selected dataset."
+    text = "## Methods\n\nThe work used masked training on the selected dataset.\n" * 1800 + "Last source line."
     monkeypatch.setattr(stage_two_web, "OpenRouterTransport", Transport)
-    monkeypatch.setattr(stage_two_web, "HybridRetriever",
-                        lambda transport: HybridRetriever(transport, RetrievalCache(None)))
     monkeypatch.setattr(UploadEvidenceProvider, "prepare", prepare)
     monkeypatch.setattr(UploadEvidenceProvider, "_fetch_fulltext", lambda *_: FullTextResult(
         FullTextStatus.GOT_FULL_TEXT, text, "oa_pdf",
@@ -371,9 +367,11 @@ def test_whole_paper_checkpoints_hybrid_audit_and_keeps_method_b_independent(mon
     report, _ = run_web_review(bundle_for("pdf"), ("jev-v1", "llm-direct"), 1, tmp_path,
                                {"OPENROUTER_API_KEY": "ignored"}, simulated=False)
     row = next(item for item in report["results"] if item["variant"] == "jev-v1")
-    assert row["status"] == ("retrieval_error" if fail else "completed")
-    assert row["evidence"]["retrieval"]["version"] == VERSION
-    assert any(call["step"] == "retrieval" and call["stage"] == "rerank" for call in report["api_calls"])
-    questions = [name for _, body in requests for name in body.get("questions", {})]
-    assert ("citation_support" in questions) is not fail
+    assert row["status"] == "completed"
+    assert row["model_result"]["input"]["evidence"] == text
+    assert row["model_result"]["input"]["reference_number"] == 1
+    assert row["evidence"]["retrieval"] is None
+    q2 = next(body for _, body in requests if "citation_support" in body.get("questions", {}))
+    assert q2["state"]["evidence"] == text
+    assert all(call["step"] != "retrieval" for call in report["api_calls"])
     assert any(item["variant"] == "llm-direct" and item["status"] == "completed" for item in report["results"])

@@ -29,3 +29,9 @@ def fresh_download_schedule(monkeypatch):
     """
 
     monkeypatch.setattr("src.fulltext_sources.DOWNLOAD_SCHEDULE", DownloadSchedule())
+
+
+@pytest.fixture(autouse=True)
+def offline_ui(monkeypatch):
+    # Existing UI fixtures deliberately run simulated adapters.
+    monkeypatch.setenv("CITATION_TEST_MODE", "1")

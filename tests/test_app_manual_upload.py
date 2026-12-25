@@ -143,20 +143,9 @@ def test_each_ref_number_box_belongs_to_one_file_not_to_a_position():
     assert keys == {f"manual_ref_{file_id}" for file_id in file_ids}
 
 
-def test_turning_off_the_evidence_layer_warns_that_uploads_will_be_ignored():
+def test_manual_upload_has_no_evidence_selection_toggle():
     app = started()
-    manual_uploader(app).set_value([MARKDOWN]).run()
-    app.number_input[0].set_value(3).run()
-
-    app.toggle(key="use_evidence_layer").set_value(False).run()
-
-    assert any("不會被使用" in message.value for message in app.warning)
-
-
-def test_the_evidence_layer_is_on_by_default():
-    app = started()
-
-    assert app.session_state["use_evidence_layer"] is True
+    assert all(toggle.key != "use_evidence_layer" for toggle in app.toggle)
 
 
 def test_the_mock_run_still_works_and_is_untouched_by_the_upload_box():
@@ -165,8 +154,8 @@ def test_the_mock_run_still_works_and_is_untouched_by_the_upload_box():
     start_button(app).click().run()
 
     assert not app.exception
-    assert app.session_state["result_mode"] == "mock"
-    assert app.session_state["analysis_rows"]
+    assert app.session_state["pasted_review"]["manifest"]["simulated"]
+    assert app.session_state["pasted_review"]["results"]
     assert len(app.dataframe) == 1
 
 
@@ -198,7 +187,7 @@ REF = '[1] A. Author, "A study of treatment time," J. Care, 2026.'
 # 要長過 MIN_FULL_TEXT_CHARS（1000 字），否則會被當成付費牆那類的空殼頁擋掉
 UPLOADED_BODY = (
     "# A study of treatment time\n\n"
-    "## Results\n\n"
+    "DOI: 10.5555/fixture\n\n## Results\n\n"
     "The proposed method reduces treatment time by 40% across the trial cohort.\n\n"
     + "We report the full protocol, the cohort characteristics and the analysis plan. " * 20
 )
@@ -209,6 +198,10 @@ class JevStub:
     """接住送往 Jev 的每一次請求，不連網。"""
 
     def __init__(self, monkeypatch):
+        from src.stage_two_inputs import PreparedReference
+        monkeypatch.setattr("src.stage_two_evidence.LegacyEvidenceProvider.prepare",
+                            lambda *_: PreparedReference("A study of treatment time", doi="10.5555/fixture",
+                                                        identity_status="crossref_doi", version="v1"))
         self.states: list[dict] = []
         self.questions: list[str] = []
         self.answers = {
@@ -236,9 +229,10 @@ class JevStub:
         answer = self.answers[question_id]
         if question_id == "citation_support":
             evidence = payload["state"].get("evidence", "")
-            # 證據裡真的講到主張的內容才給高分，否則低分
-            answer = {"type": "noul",
-                      "noul": 0.82 if "reduces treatment time" in evidence else 0.12}
+            assert payload["questions"][question_id]["type"] == "choice"
+            choice = "T" if "reduces treatment time" in evidence else "F"
+            answer = {"type": "choice", "choice": choice, "confidence": 1,
+                      "probabilities": {k: int(k == choice) for k in "TFU"}}
         body = {"model": payload["model"], "id": f"call-{len(self.states)}",
                 "answers": {question_id: answer}}
         return BytesIO(json.dumps(body).encode("utf-8"))
@@ -253,6 +247,8 @@ class JevStub:
     def open_method_b(self, request, *, timeout):
         import json
         from io import BytesIO
+        if "questions" in json.loads(request.data):
+            return self.open(request, timeout=timeout)
         result = {"support_score": 0.50}
         body = {"choices": [{"message": {"content": json.dumps(result)}}]}
         return BytesIO(json.dumps(body).encode("utf-8"))
@@ -277,9 +273,10 @@ def test_the_uploaded_file_is_what_jev_actually_judges_against(monkeypatch):
     # 送進判斷的就是上傳檔案裡的句子，不是書目、不是摘要
     assert "reduces treatment time by 40%" in support["evidence"]
     assert support["evidence_type"] == "全文"
-    [row] = app.session_state["analysis_rows"]
-    assert row.method_a.evidence_basis.value == "全文"
-    assert row.method_a.support_score == 0.82
+    row = app.session_state["pasted_review"]["results"][0]
+    assert row["decision_basis"] == "全文"
+    assert row["model_result"]["native_label"] == "T"
+    assert "score" not in row["model_result"]
 
 
 def test_without_an_upload_the_same_reference_has_no_full_text_to_judge(monkeypatch):
@@ -292,8 +289,8 @@ def test_without_an_upload_the_same_reference_has_no_full_text_to_judge(monkeypa
     stub = JevStub(monkeypatch)
     monkeypatch.setattr("src.fulltext_sources.FullTextFetcher.fetch",
                         lambda self, meta: _no_full_text())
-    monkeypatch.setattr("src.reference_lookup.ReferenceLookupAdapter.lookup",
-                        lambda self, pair: _not_found(pair))
+    monkeypatch.setattr("src.reference_lookup.ReferenceLookupAdapter.lookup_with_metadata",
+                        lambda self, pair, meta, **kwargs: _not_found(pair))
     # 這條書目沒有 DOI，沒攔住的話取證層會真的去打 Crossref：測試不可以連外網，
     # 而且那會動到 Crossref 節流的模組層狀態，害後面的測試誤判
     monkeypatch.setattr("src.source_evidence.match_reference",
@@ -310,10 +307,8 @@ def test_without_an_upload_the_same_reference_has_no_full_text_to_judge(monkeypa
     assert not app.exception
     supports = [state for question, state in zip(stub.questions, stub.states)
                 if question == "citation_support"]
-    assert supports, "沒有問到 Q2 的話，下面那句 all(...) 會空通過"
-    assert all("reduces treatment time by 40%" not in state["evidence"] for state in supports)
-    [row] = app.session_state["analysis_rows"]
-    assert row.method_a.evidence_basis.value != "全文"
+    assert not supports
+    assert app.session_state["pasted_review"]["results"][0]["status"] == "unverifiable"
 
 
 def _no_full_text():
@@ -354,15 +349,10 @@ def test_the_results_table_shows_that_this_row_used_an_uploaded_file(monkeypatch
     start_button(app).click().run()
 
     assert not app.exception
-    [record] = app.dataframe[0].value.to_dict("records")
-    assert "手動上傳" in record["摘要查詢紀錄"]
-    assert "uploaded.md" in record["摘要查詢紀錄"]
-    assert record["方法 A 判斷依據"] == "全文"
-    # ⚠️ 共用輸出格式裡「方法 A 摘要來源」「摘要來源網址」指的都是**摘要**的來源，
-    # 不把全文網址或上傳的檔名塞進去，否則欄位含義會變掉（而且「摘要來源網址」是
-    # LinkColumn，填檔名會是點不開的死連結）。證據的來源寫在「摘要查詢紀錄」。
-    assert record["方法 A 摘要來源"] == ""
-    assert record["摘要來源網址"] == ""
+    assert any("手動上傳" in t.value and "uploaded.md" in t.value for t in app.markdown)
+    record = app.session_state["pasted_review"]["results"][0]
+    assert record["decision_basis"] == "全文"
+    assert record["evidence"]["acquisition"] == "manual_upload"
 
 
 def test_a_rejected_upload_says_why_in_the_results_table(monkeypatch):
@@ -371,8 +361,8 @@ def test_a_rejected_upload_says_why_in_the_results_table(monkeypatch):
     JevStub(monkeypatch)
     monkeypatch.setattr("src.fulltext_sources.FullTextFetcher.fetch",
                         lambda self, meta: _no_full_text())
-    monkeypatch.setattr("src.reference_lookup.ReferenceLookupAdapter.lookup",
-                        lambda self, pair: _not_found(pair))
+    monkeypatch.setattr("src.reference_lookup.ReferenceLookupAdapter.lookup_with_metadata",
+                        lambda self, pair, meta, **kwargs: _not_found(pair))
     monkeypatch.setattr("src.source_evidence.match_reference",
                         lambda raw, meta, http, **kwargs: _no_match())
     paywall = ("saved_page.html",
@@ -391,19 +381,11 @@ def test_a_rejected_upload_says_why_in_the_results_table(monkeypatch):
     start_button(app).click().run()
 
     assert not app.exception
-    [record] = app.dataframe[0].value.to_dict("records")
-    trail = f"{record['摘要查詢紀錄']} {record['錯誤狀態']}"
-    assert "手動上傳（saved_page.html）沒能用" in trail
-    assert "短到不像全文" in trail
-    # 要守的是「那個檔案沒有變成證據」：判斷依據不可以是全文。
-    # 這一列最後是「篇名」，因為自動那條路也拿不到東西，於是走既有的用篇名評分
-    # （組內 2026-11-27 的決定）。那條路本來就可能給出不支持，不是這個上傳造成的，
-    # 統計時本來就要用「判斷依據＝篇名」把這些列篩掉。
-    assert record["方法 A 判斷依據"] == "篇名"
-    assert record["方法 A 判斷依據"] != "全文"
-
-
-# ---------------------------------- 上傳必須綁到「哪一篇文獻」，不是只綁編號
+    record = app.session_state["pasted_review"]["results"][0]
+    assert "手動上傳（saved_page.html）未採用" in record["evidence"]["note"]
+    assert "短到不像全文" in record["evidence"]["note"]
+    assert record["status"] == "unverifiable"
+    assert record["model_result"] is None
 
 
 OTHER_REF_LIST = (
@@ -497,19 +479,6 @@ def test_the_file_is_shown_next_to_the_reference_it_will_stand_in_for():
     assert "A large language model pipeline" in shown   # [7] 現在指的是這一篇
 
 
-def test_the_plan_is_not_advertised_while_the_evidence_layer_is_off():
-    """開關關掉時不可以又說「不會被使用」又說「比對時會使用」。"""
-
-    app = started()
-    manual_uploader(app).set_value([MARKDOWN]).run()
-    app.number_input[0].set_value(3).run()
-
-    app.toggle(key="use_evidence_layer").set_value(False).run()
-
-    assert any("不會被使用" in message.value for message in app.warning)
-    assert not any("比對時會使用" in message.value for message in app.success)
-
-
 def test_a_rejected_upload_is_still_explained_when_the_abstract_route_works(monkeypatch):
     """「退摘要」是最常見的 fallback。
 
@@ -520,8 +489,8 @@ def test_a_rejected_upload_is_still_explained_when_the_abstract_route_works(monk
     JevStub(monkeypatch)
     monkeypatch.setattr("src.fulltext_sources.FullTextFetcher.fetch",
                         lambda self, meta: _no_full_text())
-    monkeypatch.setattr("src.reference_lookup.ReferenceLookupAdapter.lookup",
-                        lambda self, pair: _found_abstract(pair))
+    monkeypatch.setattr("src.reference_lookup.ReferenceLookupAdapter.lookup_with_metadata",
+                        lambda self, pair, meta, **kwargs: _found_abstract(pair))
     monkeypatch.setattr("src.source_evidence.match_reference",
                         lambda raw, meta, http, **kwargs: _no_match())
     paywall = ("saved_page.html",
@@ -538,10 +507,11 @@ def test_a_rejected_upload_is_still_explained_when_the_abstract_route_works(monk
     start_button(app).click().run()
 
     assert not app.exception
-    [record] = app.dataframe[0].value.to_dict("records")
-    assert record["方法 A 判斷依據"] == "摘要"          # 退到摘要了
-    assert "手動上傳（saved_page.html）沒能用" in record["摘要查詢紀錄"]
-    assert "Semantic Scholar" in record["摘要查詢紀錄"]  # 查詢層自己的紀錄也還在
+    record = app.session_state["pasted_review"]["results"][0]
+    assert record["decision_basis"] == "摘要"
+    assert "手動上傳（saved_page.html）未採用" in record["evidence"]["note"]
+    assert "Semantic Scholar" in record["evidence"]["note"]
+    assert any("saved_page.html" in t.value for t in app.markdown)
 
 
 def _found_abstract(pair):

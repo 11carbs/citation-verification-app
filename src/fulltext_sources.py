@@ -44,12 +44,12 @@ import tempfile
 import threading
 import time
 from typing import Protocol
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 from xml.etree import ElementTree
 
 import requests
 
-from src.abstract_sources import AbstractHTML, abstract_problem
+from src.abstract_sources import AbstractHTML, abstract_problem, doi_value
 from src.reference_lookup import TITLE_MATCH, normalize_title, title_similarity
 from src.reference_metadata import ReferenceMetadata, reference_cache_key, url_identifies_work
 
@@ -78,7 +78,7 @@ DEFAULT_CACHE_FOLDER = Path(".cache/fulltext")
 # 5 而不是 3 或 4：兩條分支各自推過版本號（整合分支 4、取全文分支 5），
 # 合併時一律取最大值。換轉檔器、改判斷規則都等於換快取語意，版本號沒往上推的話，
 # 舊檔會讓新規則無聲失效——同一筆 ref 會因為有沒有快取而得到不同的內容。
-CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 10
 # 轉出來比這還短就不是全文，是擋爬蟲頁、同意書頁或 JS 版面殼。
 # 這種東西長得像成功，但送去比對只會得到「找不到相關段落」，而且來源欄會寫「拿到全文」。
 MIN_FULL_TEXT_CHARS = 1000
@@ -355,6 +355,11 @@ class RequestsDownloader:
                     delay = max(interval, _retry_after_seconds(response.headers.get("Retry-After", "")))
                     self.schedule.hold(host, delay)
                     event["cooldown_seconds"] = delay
+                    if attempt + 1 < self.retries and 0 < delay <= 3:
+                        self.wait_seconds += delay
+                        time.sleep(delay)
+                        if not self.schedule.in_cooldown(host):
+                            continue
                     return Download(status=429, error="HTTP 429，資料庫要求暫停下載")
                 if response.status_code >= 500:
                     error = f"HTTP {response.status_code}"
@@ -760,6 +765,8 @@ class _Run:
 
     notes: list[str] = field(default_factory=list)
     had_error: bool = False
+    publisher_pdfs: dict[str, str] = field(default_factory=dict)
+    expected: ReferenceMetadata | None = None
     # 拿到了檔案但轉不出文字（缺工具或轉檔失敗）。這不是「沒有開放存取全文」，
     # 收尾時要優先用它當結論，否則本機沒裝 docling 會被誤報成文獻沒有全文。
     fallback: FullTextResult | None = None
@@ -775,6 +782,16 @@ class _Run:
     @property
     def text(self) -> str:
         return "；".join(self.notes)
+
+
+class _ReportLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and (href := dict(attrs).get("href")):
+            self.links.add(href)
 
 
 class FullTextFetcher:
@@ -817,7 +834,7 @@ class FullTextFetcher:
 
         trace = getattr(self.downloader, "attempts", None)
         start = len(trace) if isinstance(trace, list) else 0
-        run = _Run()
+        run = _Run(expected=meta)
         result = self._route(meta, run)
         result = _with_note(result, run)
         if isinstance(trace, list):
@@ -861,6 +878,15 @@ class FullTextFetcher:
         label = label or name
         suffix = Path(name).suffix.casefold()
         text_like = (".md", ".markdown", ".txt", ".xml", ".nxml", ".jats", ".html", ".htm")
+        if suffix == ".docx":
+            from src.document_conversion import ConversionError, convert_document
+            try:
+                document = convert_document(data, name)
+            except (ConversionError, ValueError, OSError):
+                return FullTextResult(status=FullTextStatus.CONVERT_FAILED,
+                                      source="manual_upload", url=label, note="無法讀取 .docx，請確認文件完整且未加密")
+            return _converted(document.markdown, "manual_upload", label, "docx",
+                              "手動上傳 DOCX", min_chars=min_chars)
         if suffix in text_like:
             text, problem = _decode_upload(data)
             if problem:
@@ -884,6 +910,57 @@ class FullTextFetcher:
                               note=f"不支援的副檔名「{suffix or '（無）'}」")
 
     # ---- 分流 ----
+    def organization_report(self, meta: ReferenceMetadata) -> FullTextResult | None:
+        """Prefer the cited organization's own linked report over an inferred preprint."""
+        if (meta.doi or meta.arxiv_id or not meta.publication_year or not meta.title
+                or not re.fullmatch(r"[A-Za-z0-9-]{3,}", meta.first_author or "")):
+            return None
+        author = meta.first_author.casefold()
+        page = urlsplit(meta.url)
+        domain = (page.hostname or "").removeprefix("www.")
+        if (page.scheme != "https" or page.query or page.fragment or page.netloc != page.hostname
+                or not re.fullmatch(re.escape(author) + r"\.(com|org|net|edu)", domain)
+                or not url_identifies_work(meta.url)):
+            return None
+        start = len(getattr(self.downloader, "attempts", ()))
+        landing = self.downloader.get(meta.url)
+        if not landing.ok or not landing.looks_like_html:
+            return None
+        final = urlsplit(landing.resolved_url)
+        if (final.scheme != "https" or final.hostname != page.hostname
+                or final.path.rstrip("/") != page.path.rstrip("/")):
+            return None
+        slug = re.sub(r"[^a-z0-9]+", "-", meta.title.casefold()).strip("-")
+        if not slug or final.path.rstrip("/").split("/")[-1].casefold() != slug:
+            return None
+        parser = _ReportLinks()
+        parser.feed(landing.text)
+        parser.close()
+        candidates = set()
+        for href in parser.links:
+            if not href.casefold().endswith(".pdf"):
+                continue
+            link = urljoin(meta.url, href)
+            target = urlsplit(link)
+            if (target.scheme == "https" and target.netloc in {domain, "www." + domain, "cdn." + domain}
+                    and target.path.split("/")[-1].casefold() == slug + ".pdf"):
+                candidates.add(link)
+        if len(candidates) != 1:
+            return None
+        url = candidates.pop()
+        pdf = self.downloader.get(url, accept="application/pdf")
+        if not pdf.ok or not pdf.looks_like_pdf or pdf.resolved_url != url:
+            return None
+        result = self._from_pdf(pdf.body, "organization_pdf", url, _Run())
+        lines = [line.strip() for line in result.markdown.splitlines()
+                 if line.strip() and not line.lstrip().startswith("<!--")]
+        if (not result.ok or len(lines) < 3 or lines[0].casefold() != meta.title.casefold()
+                or lines[1].strip("*∗ ").casefold() != author
+                or re.findall(r"\b\d{4}\b", lines[2]) != [str(meta.publication_year)]):
+            return None
+        return replace(result, resolved_url=url, note="書目機構官網直接連結，已核對報告篇名、機構及年份",
+                       attempts=tuple(getattr(self.downloader, "attempts", ())[start:]))
+
     def _route(self, meta: ReferenceMetadata, run: _Run) -> FullTextResult:
         if meta.arxiv_id:
             result = self._from_arxiv(meta.arxiv_id, run)
@@ -892,6 +969,12 @@ class FullTextFetcher:
             run.note("arXiv 沒拿到全文，改用 OpenAlex 找其他開放存取位置")
 
         locations = self._openalex_locations(meta, run)
+        if meta.doi and not meta.arxiv_id and not meta.doi.startswith("10.48550/"):
+            eligible = [loc for loc in locations if loc.get("version") not in
+                        {"submittedVersion", "acceptedVersion"}]
+            if len(eligible) != len(locations):
+                run.note("略過未確認等同出版版的投稿稿或接受稿")
+            locations = eligible
         pmcid = _first_pmcid(locations)
         if pmcid:
             result = self._from_europe_pmc(pmcid, run)
@@ -908,12 +991,12 @@ class FullTextFetcher:
                 result = self._from_html_url(landing, run)
                 if result.ok:
                     return result
-        for location in locations:
-            pdf_url = _clean_url(location.get("pdf_url"))
-            if pdf_url:
-                result = self._from_pdf_url(pdf_url, run)
-                if result.ok:
-                    return result
+        pdf_urls = dict.fromkeys(filter(None, (_clean_url(location.get("pdf_url")) for location in locations)))
+        pdf_urls.update(dict.fromkeys(run.publisher_pdfs.values()))
+        for pdf_url in pdf_urls:
+            result = self._from_pdf_url(pdf_url, run)
+            if result.ok:
+                return result
 
         # 最後一條路：用篇名查 arXiv 的預印本。
         # 實測動機（2026-11-26，112 筆被引文獻）：7 筆被 OpenAlex 判為「沒有開放存取位置」，
@@ -959,7 +1042,16 @@ class FullTextFetcher:
         download = self.downloader.get(url, accept="text/html")
         if download.ok:
             result = self._convert_html(download, url, run, source="arxiv_html")
-            if result.ok:
+            if result.ok and re.search(r"v\d+$", arxiv_id, re.I):
+                # Never count an unversioned redirect or another edition as this version.
+                header = re.search(r"(?im)^arXiv:([^\s]+)\s+\[", result.markdown[:1500])
+                if (download.resolved_url != url
+                        or (header and header[1].casefold() != arxiv_id.casefold())):
+                    run.note("arXiv HTML 的最終網址或正文版次不符，改試指定版本 PDF")
+                else:
+                    run.note("用 arXiv 官方 HTML 版取得全文")
+                    return result
+            elif result.ok:
                 run.note("用 arXiv 官方 HTML 版取得全文")
                 return result
         elif _is_absence(download):
@@ -1124,6 +1216,8 @@ class FullTextFetcher:
 
         result = self._from_html_url(url, run, source="bib_url_html",
                                      pdf_source="bib_url_pdf", label="書目寫的網址")
+        if not result.ok and (pdf_url := run.publisher_pdfs.get(url)) and pdf_url not in tried:
+            result = self._from_pdf_url(pdf_url, run, source="bib_url_pdf")
         if not result.ok:
             return result
         if not meta.title:
@@ -1145,22 +1239,71 @@ class FullTextFetcher:
         # same abstract is repeated in BibTeX/MODS/correction forms. Use the
         # existing explicit publisher abstract parser, never that repeated UI.
         record = AbstractHTML(download.text)
-        abstract = record.publisher_abstract
+        metadata = {name.casefold(): value for name, value in record.metadata.items()}
+        expected = run.expected
+        if expected and (
+                (expected.doi and metadata.get("citation_doi")
+                 and doi_value(metadata["citation_doi"]) != doi_value(expected.doi))
+                or (expected.title and metadata.get("citation_title")
+                    and title_similarity(expected.title, metadata["citation_title"]) < TITLE_MATCH)):
+            run.note("網頁標示的 DOI 或篇名不符，未採用網頁內容或附檔")
+            return FullTextResult(FullTextStatus.TOO_SHORT, source=source, url=url, note=run.notes[-1])
+        abstract = record.publisher_abstract or metadata.get("citation_abstract", "") or metadata.get("abstract", "")
+        # A publisher's abstract can also appear on genuine full-text HTML.
+        # Require an actual prose paragraph under a body section in that case.
+        has_body = bool(re.search(
+            r"(?im)^#{1,6}\s+(?:\d+(?:\.\d+)*[.)]?\s+)?"
+            r"(?:introduction|background|(?:materials and )?methods?|results?|discussion|"
+            r"conclusions?|evaluation|implementation)\s*[:.]?\s*\n"
+            r"(?:\s*\n)*[^#\n-][^\n]{50,}[.!?]", markdown))
         repository_record = any(re.fullmatch(r"/items/[0-9a-f-]{36}/?", urlsplit(locator).path, re.I)
                                 for locator in (url, download.resolved_url) if locator)
+        # Follow explicit PDF metadata even when the landing page has no abstract.
+        link = metadata.get("citation_pdf_url")
+        if not link and len(record.pdf_links) == 1:
+            link = next(iter(record.pdf_links))
+        if link and not has_body:
+            target = _clean_url(urljoin(download.resolved_url or url, link))
+            if target and target not in (url, download.resolved_url):
+                run.publisher_pdfs[url] = target
+        if blocked_page(markdown):
+            result = FullTextResult(FullTextStatus.TOO_SHORT, source=source, url=url,
+                                    note="防機器人驗證、登入或下載失敗頁" +
+                                    ("；短到不像全文" if len(markdown) < MIN_FULL_TEXT_CHARS else ""))
+            run.note(result.note)
+            run.keep(result)
+            return result
+        # A table of contents can list every section even when none is present.
+        # Only an explicit Abstract heading with a bounded end is usable here.
+        section = re.search(
+            r"(?ims)^#{1,6}[ \t]+abstract[ \t]*\n(.+?)"
+            r"(?=^#{1,6}[ \t]+(?:key\s*words|cite this article|article information|metrics|related articles)\b)",
+            markdown)
+        if not abstract and not has_body and section and not re.search(r"(?m)^#+ ", section[1]):
+            abstract = section[1].strip()
         if repository_record and not abstract:
             metadata = {key.casefold(): value for key, value in record.metadata.items()}
             abstract = metadata.get("dc.description.abstract", "") or metadata.get("dcterms.abstract", "")
-        if abstract and not abstract_problem(abstract):
+        if abstract and not abstract_problem(abstract) and (repository_record or not has_body):
             result = FullTextResult(
-                FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract, source, url, converter,
+                FullTextStatus.ABSTRACT_PAGE_ONLY, "## Abstract\n\n" + abstract.strip(), source, url, converter,
                 "官方書目頁明確摘要欄位；書目匯出、選單及重複摘要不算全文",
                 resolved_url=download.resolved_url,
             )
             run.note(result.note)
             run.keep(result)
             return result
-        if repository_record:
+        download_list = re.search(r"(?im)^\d+ files?\s*\||^#* *downloads?\s*$", markdown)
+        catalogue = re.search(
+            r"(?im)^#* *(?:citation|export citation|bibliographic information|metrics|related articles|"
+            r"sign in for access|purchase this article|citation formats|database record)\s*$", markdown)
+        prose = re.search(r"(?m)^[^#\n-][^\n]{300,}[.!?]\s*$", markdown)
+        toc = re.search(r"(?im)^#+\s+table of contents?\s*$", markdown)
+        repository_index = re.search(
+            r"(?i)\b(?:institutional repository|repositorio institucional|record details|"
+            r"bibliographic record|record metadata|exportar cita|file[s]? in this item)\b", markdown[:2000])
+        if repository_record or (not has_body and (
+                repository_index or download_list or toc or ((url in run.publisher_pdfs or catalogue) and not prose))):
             # An item UUID identifies a repository catalogue record, not the
             # attached full-text bitstream. Without an explicit abstract field,
             # continue to PDF/abstract lookup rather than assert full text.
@@ -1197,6 +1340,9 @@ class FullTextFetcher:
                     run.had_error = True
                     run.note("OpenAlex 用 DOI 查到的回應不是 JSON，無法判讀")
                     return []
+                if work.get("doi") and doi_value(work["doi"]) != doi_value(meta.doi):
+                    run.note("OpenAlex 回傳 DOI 不符")
+                    return []
                 locations = _open_locations(work)
                 if not locations:
                     run.note("OpenAlex 用 DOI 查到這篇，但沒有開放存取位置")
@@ -1230,6 +1376,8 @@ class FullTextFetcher:
         threshold = TITLE_MATCH if meta.has_identifier else 1.0
         matched_without_locations = False
         for work in candidates:
+            if meta.doi and doi_value(work.get("doi")) != doi_value(meta.doi):
+                continue
             if title_similarity(meta.title, str(work.get("display_name") or "")) >= threshold:
                 locations = _open_locations(work)
                 if locations:
@@ -1408,9 +1556,20 @@ def _decode_upload(data: bytes) -> tuple[str, str]:
     return text, ""
 
 
+def blocked_page(text: str) -> bool:
+    return bool(re.search(
+        r"making sure you.re not a bot|protected by anubis|verify (?:that )?you are (?:a )?human|"
+        r"complete (?:the )?captcha|checking your browser|just a moment\.\.\.|"
+        r"(?m:^#*\s*(?:access denied|download failed|404 not found|sign in to (?:continue|access)|"
+        r"log in to (?:continue|access)|authentication required|purchase access)\b)",
+        text[:1500], re.I))
+
+
 def _converted(markdown: str, source: str, url: str, converter: str, note: str,
                *, min_chars: int = MIN_FULL_TEXT_CHARS) -> FullTextResult:
     body = markdown.strip()
+    if blocked_page(body):
+        return FullTextResult(FullTextStatus.TOO_SHORT, source=source, url=url, note="非論文頁面")
     if not body:
         return FullTextResult(status=FullTextStatus.CONVERT_FAILED, source=source, url=url,
                               converter=converter, note=note)

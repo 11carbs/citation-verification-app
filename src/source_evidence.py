@@ -97,6 +97,7 @@ class EvidenceResolver:
         # 識別碼與篇名。關掉的話就只靠本機 regex 解析（實測 7,294 筆語料只抽得到 26%）。
         self.match_references = match_references
         self._cache: dict[str, SourceEvidence] = {}
+        self._fallback_abstracts: dict[str, ReferenceLookupResult] = {}
         # 轉不出內容的上傳也要記住。不記的話，方法 A、方法 B 以及每一次重跑都會
         # 重轉同一個檔案；一個 docling 轉不動的掃描 PDF 會被反覆重試。
         self._manual_failures: dict[str, FullTextResult] = {}
@@ -304,6 +305,18 @@ class EvidenceResolver:
             # 「限流／連線失敗」那一桶，那一桶會被當成暫時性問題放過
             return FullTextResult(status=FullTextStatus.INTERNAL_ERROR,
                                   note=f"取全文時發生未預期的錯誤：{type(exc).__name__}")
+
+    def resolve_abstract(self, pair: CitationPair) -> ReferenceLookupResult:
+        # Only an explicit JEV size rejection can select this fallback after acquiring full text.
+        key = _bibliography_key(pair.ref_raw)
+        result = self._fallback_abstracts.get(key)
+        if result is None:
+            result = self._lookup_abstract(pair)
+            if result.ref_number != pair.ref_number:
+                return ReferenceLookupResult(pair.ref_number, "", error_message="摘要回傳的書目編號不符")
+            if result.source_status is SourceStatus.GOT_ABSTRACT:
+                self._fallback_abstracts[key] = result
+        return replace(result, ref_number=pair.ref_number)
 
     def _lookup_abstract(self, pair: CitationPair) -> ReferenceLookupResult:
         try:

@@ -185,6 +185,7 @@ class InputCase:
     reference: PreparedReference | None = None
     evidence: EvidenceSnapshot | None = None
     admitted_snapshot: bool = False
+    original_claim: str = ""
 
 
 def snapshot_binding(case: CitationCase, reference: PreparedReference, evidence: EvidenceSnapshot) -> dict:

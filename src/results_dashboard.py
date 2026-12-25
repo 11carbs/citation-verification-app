@@ -72,6 +72,7 @@ _STATUS_REASONS = {
     "identity_conflict": "書目身分與來源不符",
     "snapshot_unverified": "證據身分未通過驗證",
     "input_limit": "引用句或篇名超過可驗證字數上限",
+    "source_input_limit": "來源文字超過 JEV 輸入上限",
     "review_required": "引用與書目配對不唯一",
     "api_error": "判斷模型呼叫失敗",
     "request_unknown": "請求結果未確認",
@@ -243,7 +244,7 @@ def _evidence_status(row: dict) -> str:
     if evidence is None:
         return NOT_RETRIEVED
     basis = evidence.get("basis")
-    if basis == EvidenceBasis.FULL_TEXT.value:
+    if basis == EvidenceBasis.FULL_TEXT.value or evidence.get("fulltext_status") == "got_full_text":
         return FULL_TEXT
     if basis == EvidenceBasis.ABSTRACT.value:
         return ABSTRACT
@@ -332,6 +333,41 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
         model = row.get("model_result") or {}
         score = model.get("score")
         scheme = model.get("classification_scheme") or ""
+        if variant in ("jev-tfu", "gpt-source-tfu"):
+            expected_scheme = "choice_tfu" if variant == "jev-tfu" else "direct_tfu"
+            labels = {"T": "支持", "F": "不支持", "U": "資訊不足"}
+            native = model.get("native_label")
+            evidence = row.get("evidence") or {}
+            if (status == "completed" and basis in _EVIDENCE and scheme == expected_scheme
+                    and native in labels and (simulated or evidence.get("identity_status") == "linked_to_checked_reference")):
+                outcomes[pair_id] = PairOutcome(pair_id, labels[native], native, None, scheme, basis, "", status)
+            else:
+                reason = _STATUS_REASONS.get(status, REASON_IDENTITY_UNVERIFIED)
+                if status in {"snapshot_unverified", "source_input_limit", "review_required"}:
+                    reason = row.get("error") or reason
+                if status == "unverifiable" and not simulated:
+                    if evidence.get("fulltext_status") == "source_version_unverified":
+                        reason = "全文版本未核實，亦無可用的出版摘要"
+                    elif evidence.get("abstract_status") == "lookup_failed":
+                        reason = "未取得全文，摘要查詢失敗"
+                    elif evidence.get("abstract_status") == "no_abstract":
+                        reason = "未取得全文，書目資料庫沒有可用摘要"
+                if status == "api_error":
+                    stage = "內容判斷" if model or (row.get("q1") or {}).get("status") == "completed" else "篇名判斷"
+                    reason = stage + "失敗：" + (row.get("error") or "模型回應異常")
+                outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, reason=reason, status=status)
+            continue
+        if variant == "llm-direct" and (scheme == "direct_tfu" or
+                                        model.get("prompt_version", "").startswith("llm-title-tfu")):
+            native = model.get("native_label")
+            names = {"T": "支持", "F": "不支持", "U": "資訊不足"}
+            if (status == "completed" and basis == EvidenceBasis.TITLE.value
+                    and isinstance(native, str) and native in names and scheme == "direct_tfu"):
+                outcomes[pair_id] = PairOutcome(pair_id, names[native], native, None, scheme, basis, "", status)
+            else:
+                reason = row.get("error") or _STATUS_REASONS.get(status, "篇名分類回覆不符")
+                outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, reason=reason, status=status)
+            continue
         if variant == "llm-direct":
             labels = {"supported": "支持", "uncertain": "不確定", "unsupported": "不支持"}
             if status == "completed" and basis == EvidenceBasis.TITLE.value and label in labels:
@@ -343,6 +379,8 @@ def classify_results(results: list[dict], variant: str, *, pair_ids=None,
             else:
                 reason = (_STATUS_REASONS.get(status, REASON_UNKNOWN) if status != "completed"
                           else "直接判斷的分類或輸入依據不符")
+                if status == "review_required" and row.get("error"):
+                    reason = row["error"]
                 outcomes[pair_id] = PairOutcome(pair_id, UNVERIFIABLE, "", None, scheme, basis, reason, status)
             continue
         if status == "completed" and basis in _EVIDENCE and label in _LABELS:
@@ -379,7 +417,7 @@ def count_categories(outcomes: dict[str, PairOutcome], total_pairs: int) -> Cate
     for outcome in outcomes.values():
         tally[outcome.category] = tally.get(outcome.category, 0) + 1
     return CategoryCounts(total_pairs, tally[SUPPORTED] + tally.get("支持", 0),
-                          tally[MINOR] + tally.get("不確定", 0), tally[MAJOR] + tally.get("不支持", 0),
+                          tally[MINOR] + tally.get("不確定", 0) + tally.get("資訊不足", 0), tally[MAJOR] + tally.get("不支持", 0),
                           tally[UNVERIFIABLE], max(0, total_pairs - len(outcomes)))
 
 
