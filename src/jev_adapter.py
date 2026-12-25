@@ -17,7 +17,7 @@ from src.adapters import (
     ReferenceLookupResult,
     TitleRelevance,
 )
-from src.complete_source import SOURCE_LIMIT, input_too_long, reference_number
+from src.complete_source import KEY_LIMIT, SOURCE_LIMIT, input_too_long, key_limit_reached, reference_number
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus, SupportBand, support_band
 
 
@@ -291,7 +291,7 @@ class OpenRouterJevAdapter:
         except HTTPError as error:
             status = error.code
             details = {}
-            if status in (400, 422) and error.fp is not None:
+            if status in (400, 403, 422) and error.fp is not None:
                 try:
                     details = json.loads(error.read(64 * 1024))
                 except (ValueError, OSError):
@@ -299,6 +299,8 @@ class OpenRouterJevAdapter:
             error.close()
             if input_too_long(status, details):
                 raise DecisionError(SOURCE_LIMIT, input_limit=True) from None
+            if key_limit_reached(status, details):
+                raise DecisionError(f"{KEY_LIMIT}，請先提高金鑰上限。", stop_batch=True) from None
             messages = {
                 401: "OpenRouter 拒絕驗證，請確認 API Key。",
                 402: "OpenRouter 額度不足或金鑰已達用量上限。",

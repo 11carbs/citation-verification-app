@@ -50,3 +50,17 @@ def test_both_title_parsers_agree_around_question_marks(title, tail):
 def test_parenthesised_year_title_keeps_its_second_half():
     raw = "Geva, M., & Berant, J. (2021). Did aristotle use a laptop? a benchmark with implicit reasoning. TACL."
     assert extract_reference_metadata(raw).title == "Did aristotle use a laptop? a benchmark with implicit reasoning"
+
+
+def test_title_that_opens_with_a_quotation_keeps_the_part_after_the_colon():
+    raw = ("Orion Weller and Benjamin Van Durme. 2024. “according to . . . ”: Prompting language models improves "
+           "quoting from pre-training data. In Proceedings of EACL, pages 2288–2301.")
+    title = "“according to . . . ”: Prompting language models improves quoting from pre-training data"
+    found = extract_reference_metadata(raw)
+    assert (found.title, found.first_author, found.publication_year) == (title, "Orion Weller", 2024)
+    assert extract_reference_title(raw, ref_id="ref_a_037", year="2024") == title
+
+
+def test_fully_quoted_title_is_unchanged():
+    raw = "[3] A. Author, “Deep learning: a review,” in Proc. ACL, 2024, pp. 1–5."
+    assert extract_reference_metadata(raw).title == "Deep learning: a review"

@@ -17,7 +17,7 @@ from uuid import uuid4
 import requests
 from urllib3.exceptions import HTTPError as PooledHTTPError
 
-from src.complete_source import SOURCE_LIMIT, input_too_long
+from src.complete_source import KEY_LIMIT, SOURCE_LIMIT, input_too_long, key_limit_reached
 from src.jev_adapter import (
     DECISIONS_URL, DEFAULT_MODEL, Decision, DecisionError, _probability, _read_title_decision,
     _SUPPORT_QUESTION, _SUPPORT_WITH_SOURCE_IDENTITY, _TITLE_QUESTION,
@@ -224,6 +224,7 @@ class OpenRouterTransport:
         attempts: list[dict] = []
         payload: dict = {}
         error = ""
+        key_limit = False
         for attempt in range(self.retries + 1):
             slot = self._reserve()
             if slot is None:
@@ -262,13 +263,15 @@ class OpenRouterTransport:
                 if status == 429 or endpoint != CHAT_URL and status in {500, 502, 503}:
                     retry_delay = _retry_seconds(exc.headers.get("Retry-After", "") if exc.headers else "", attempt)
                 details = {}
-                if endpoint in (DECISIONS_URL, CHAT_URL) and status in (400, 422) and exc.fp is not None:
+                if endpoint in (DECISIONS_URL, CHAT_URL) and status in (400, 403, 422) and exc.fp is not None:
                     try:
                         details = json.loads(exc.read(64 * 1024))
                     except (ValueError, OSError):
                         pass
                 exc.close()
                 error = SOURCE_LIMIT if endpoint in (DECISIONS_URL, CHAT_URL) and input_too_long(status, details) else f"OpenRouter HTTP {status}"
+                if key_limit := key_limit_reached(status, details):
+                    error = f"{KEY_LIMIT}（HTTP 403）"
                 if status in (408, 504):
                     error += "，請求結果不明，請先核對帳務"
             except (OSError, HTTPException, PooledHTTPError):
@@ -282,6 +285,8 @@ class OpenRouterTransport:
             with self._lock:
                 if status in {401, 402}:
                     self._blocked = f"OpenRouter HTTP {status}，批次已暫停。"
+                elif key_limit:
+                    self._blocked = f"{KEY_LIMIT}，批次已暫停。請先提高金鑰上限。"
                 if retry_delay is not None and retry_delay > self.retry_wait_limit:
                     self._blocked = "服務要求的等待時間超過本次重試預算，批次已暫停。"
                 elif retry_delay is not None:

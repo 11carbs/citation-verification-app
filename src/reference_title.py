@@ -54,6 +54,9 @@ def extract_reference_title(raw: str, *, ref_id: str, year: str = "") -> str:
     apa = _APA_YEAR.search(text) if not ref_id.startswith("ref_n_") else None
     if apa and (journal_title := apa_periodical(text)[0]):
         return journal_title
+    from src.reference_metadata import quote_led_title
+    if led := quote_led_title(text):
+        return led
     quoted = _QUOTED.search(text) if not apa else None
     if quoted:
         return _clean(quoted.group("title") or quoted.group("single"))

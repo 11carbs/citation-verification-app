@@ -19,6 +19,19 @@ def reference_number(ref_id):
     return int(numbered[1]) if numbered else ref_id
 
 
+KEY_LIMIT = "OpenRouter 金鑰的額度已用完"
+
+
+def key_limit_reached(status, payload):
+    """OpenRouter answers 403, not 402, when the key's own spending limit is used up.
+
+    Other 403s (moderation, region, model access) concern one request and must not stop the batch.
+    """
+    error = payload.get("error") if status == 403 and isinstance(payload, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return isinstance(message, str) and "key limit exceeded" in message.casefold()
+
+
 def input_too_long(status, payload):
     if status == 413:
         return True

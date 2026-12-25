@@ -20,6 +20,11 @@ _TITLE_RE = re.compile(
     r"\u2018\u2018(?P<single_curly>.+?)\u2019\u2019|(?:``|'')(?P<latex>.+?)''",
     re.DOTALL,
 )
+# 「2024. “according to . . . ”: Prompting language models improves …. In …」：
+# 引號後面緊接冒號，引號只是篇名的前半段，後半段要到句點才結束。
+_QUOTE_LED_TITLE_RE = re.compile(
+    r"(?P<year>(?:19|20)\d{2})[a-z]?\)?\.\s*(?P<title>[\u201c\"][^\u201c\u201d\"]{3,120}[\u201d\"]:\s+[^.?!]{5,300})[.?!](?:\s|$)"
+)
 _DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s\"“”<>]+)", re.IGNORECASE)
 # 出版社的全文連結常把 DOI 直接放進路徑再接副檔名
 # （link.springer.com/content/pdf/10.1007/s10115-025-02435-0.pdf）。
@@ -147,6 +152,12 @@ class ReferenceMetadata:
     @property
     def has_identifier(self) -> bool:
         return bool(self.doi or self.arxiv_id)
+
+
+def quote_led_title(text: str) -> str:
+    """Return an author-year title that opens with a quotation and continues after a colon."""
+    match = _QUOTE_LED_TITLE_RE.search(text)
+    return _clean(match["title"]) if match else ""
 
 
 def join_reference_lines(raw: str) -> str:
@@ -308,12 +319,15 @@ def extract_reference_metadata(ref_raw: str) -> ReferenceMetadata:
 
     if _quote_is_inside(bare_year) or _quote_is_inside(paren_year):
         title_match = None
+    quote_led = _QUOTE_LED_TITLE_RE.search(body)
+    if not (quote_led and title_match and quote_led.start("title") == title_match.start()):
+        quote_led = None
 
     title = ""
     title_style = ""
     first_author = ""
     publication_year = None
-    quoted = _clean(title_match.group(title_match.lastgroup)) if title_match else ""
+    quoted = _clean(title_match.group(title_match.lastgroup)) if title_match and not quote_led else ""
     if quoted and _looks_like_title(quoted):
         title, title_style = quoted, "quoted"
         first_author = _first_author(body[:title_match.start()])
@@ -323,13 +337,13 @@ def extract_reference_metadata(ref_raw: str) -> ReferenceMetadata:
             publication_year = int(years.pop())
     else:
         # 括號年份（APA／Harvard）在真實語料裡比裸年份（ACL）常見三十倍，先試它
-        for match, style in ((paren_year, "paren-year"), (bare_year, "bare-year")):
+        for match, style in ((quote_led, "quote-led"), (paren_year, "paren-year"), (bare_year, "bare-year")):
             if match is None:
                 continue
             candidate = _clean(match.group("title"))
             if _looks_like_title(candidate):
                 title, title_style = candidate, style
-                first_author = _first_author(match.group("authors"))
+                first_author = _first_author(body[:match.start("year")] if match is quote_led else match.group("authors"))
                 publication_year = int(match.group("year"))
                 break
     from src.reference_title import apa_periodical
