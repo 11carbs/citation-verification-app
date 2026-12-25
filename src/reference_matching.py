@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, title_similarity
+from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, same_name, title_similarity
 from src.reference_metadata import ReferenceMetadata
 
 
@@ -106,6 +106,7 @@ class MatchStatus(StrEnum):
     AUTHOR_MISMATCH = "有候選但第一作者對不上"
     YEAR_MISMATCH = "有候選但年份對不上"
     WRONG_TYPE = "候選不是可比對的來源文本"
+    TITLE_DISAGREEMENT = "篇名或副標題無法確認"
     NO_CANDIDATE = "Crossref 查無候選"
     NOT_ATTEMPTED = "未送出比對"
     LOOKUP_FAILED = "比對查詢失敗"
@@ -168,6 +169,61 @@ def _is_initials(token: str) -> bool:
     """
 
     return token.isupper() and len(token) <= 3
+
+
+def edition_number(text: str) -> str:
+    match = re.search(r"\b(\d+|first|second|third|fourth|fifth)(?:st|nd|rd|th)?\s+(?:ed\.|edition\b)|第\s*(\d+)\s*版", text, re.I)
+    if not match:
+        return ""
+    value = (match[1] or match[2]).lower()
+    return dict(first="1", second="2", third="3", fourth="4", fifth="5").get(value, value)
+
+
+def publication_conflict(raw, record, meta):
+    kind = str(record.get("type") or "").lower()
+    if kind and re.search(r"\b(?:in proceedings of|in proc\.|proceedings of the [^,.\n]{0,80}(?:conference|symposium|workshop))\b", raw, re.I) and kind != "proceedings-article":
+        return "出版類型不符"
+    if kind in {"book", "monograph", "edited-book", "proceedings-article"}:
+        years = _publication_years(record)
+        if years and meta.publication_year and meta.publication_year not in years:
+            return "出版年份不符"
+        authors = record.get("author") or []
+        if authors and meta.first_author:
+            family = authors[0].get("family") or authors[0].get("name")
+            if family and not _first_matches(meta.first_author, family):
+                return "第一作者不符"
+    edition = edition_number(raw)
+    actual = str(record.get("edition-number") or "").strip()
+    if edition and (kind and kind not in {"book", "monograph", "edited-book", "book-chapter"}
+                    or actual and edition != (edition_number(actual + " edition") or actual)):
+        return "書籍版本不符"
+    return ""
+
+
+def _first_matches(name, family):
+    if same_name(name, family):
+        return True
+    # IEEE entries may retain initials before the surname.
+    return same_name(re.sub(r"^(?:[A-Z]\.\s*)+", "", name or ""), family)
+
+
+def _publication_years(record):
+    return {parts[0][0] for key in ("issued", "published-print", "published-online")
+            if (parts := (record.get(key) or {}).get("date-parts")) and parts[0]}
+
+
+def matches_main_title(meta, record):
+    """A missing subtitle requires independent anchors, even for a high-scoring hit."""
+    if not record.get("subtitle") or not same_name(meta.title, crossref_main_title(record)):
+        return False
+    if not meta.doi and record.get("type") not in {"book", "monograph", "edited-book", "proceedings-article"}:
+        return False
+    authors = record.get("author") or []
+    first = authors[0] if authors and isinstance(authors[0], dict) else {}
+    if not _first_matches(meta.first_author, first.get("family") or first.get("name") or ""):
+        return False
+    years = _publication_years(record)
+    return bool(meta.publication_year and meta.publication_year in years)
 
 
 def _candidate_year(item: dict) -> int | None:
@@ -236,14 +292,13 @@ def match_reference(
     score = float(item.get("score") or 0.0)
     doi = str(item.get("doi") or item.get("DOI") or "").lower()
     base = MatchDecision(candidate_title=candidate_title, score=score, doi=doi,
-                         main_title="" if str(item.get("type") or "").casefold() == "journal-article"
-                         else crossref_main_title(item))
+                         main_title=crossref_main_title(item) if matches_main_title(meta, item) else "")
 
     # 型別先篩，再看分數：審稿回覆這類附屬紀錄的作者、年份、篇名都跟正篇一樣，
     # 分數還可能是全場最高，分數與作者核對都擋不住它
     record_type = str(item.get("type") or "").casefold()
     manuscript = re.search(r"\b(?:manuscript submitted for publication|unpublished manuscript)\b", raw_reference, re.I)
-    if (record_type in REJECTED_CROSSREF_TYPES
+    if (publication_conflict(raw_reference, item, meta) or record_type in REJECTED_CROSSREF_TYPES
             or (meta.venue and record_type and record_type != "journal-article")
             or (manuscript and record_type in {"journal-article", "book", "proceedings-article"})):
         return replace(
@@ -282,11 +337,14 @@ def match_reference(
     organization = meta.first_author.strip(" .").casefold()
     group_match = any(isinstance(a, dict) and str(a.get("name", "")).strip(" .").casefold() == organization
                       for a in item.get("author") or ())
-    if not group_match and not any(name in found for name in surnames):
+    if not base.main_title and not group_match and not any(name in found for name in surnames):
         return replace(
             base, status=MatchStatus.AUTHOR_MISMATCH,
             note=f"第一作者「{meta.first_author}」不在候選的作者清單裡",
         )
+
+    if item.get("subtitle") and same_name(meta.title, crossref_main_title(item)) and not base.main_title:
+        return replace(base, status=MatchStatus.TITLE_DISAGREEMENT, doi="", note="省略副標題且無法核對出版版本")
 
     note = f"Crossref 相關性 {score:.1f}"
     if meta.title and title_similarity(meta.title, candidate_title) < 0.85:

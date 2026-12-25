@@ -259,7 +259,7 @@ class OpenRouterTransport:
                 error = ""
             except HTTPError as exc:
                 status = exc.code
-                if status == 429 or endpoint != CHAT_URL and status in {500, 502, 503, 504}:
+                if status == 429 or endpoint != CHAT_URL and status in {500, 502, 503}:
                     retry_delay = _retry_seconds(exc.headers.get("Retry-After", "") if exc.headers else "", attempt)
                 details = {}
                 if endpoint in (DECISIONS_URL, CHAT_URL) and status in (400, 422) and exc.fp is not None:
@@ -269,6 +269,8 @@ class OpenRouterTransport:
                         pass
                 exc.close()
                 error = SOURCE_LIMIT if endpoint in (DECISIONS_URL, CHAT_URL) and input_too_long(status, details) else f"OpenRouter HTTP {status}"
+                if status in (408, 504):
+                    error += "，請求結果不明，請先核對帳務"
             except (OSError, HTTPException, PooledHTTPError):
                 # No automatic replay of a billable call when no HTTP status is known.
                 error = "OpenRouter 連線失敗或逾時，請求結果不明"

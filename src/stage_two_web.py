@@ -16,7 +16,7 @@ from src.jev_adapter import DEFAULT_MODEL
 from src.method_b import DEFAULT_METHOD_B_MODEL
 from src.parallel_review import run_cases_concurrently
 from src.reference_lookup import RequestsClient, SCHOLAR_REQUEST_SCHEDULE, fold_text, title_similarity
-from src.reference_matching import _surname_candidates
+from src.reference_matching import edition_number
 from src.reference_metadata import extract_reference_metadata
 from src.source_evidence import EvidenceResolver
 from src.stage_two_evidence import LegacyEvidenceProvider
@@ -42,13 +42,21 @@ class UploadEvidenceProvider(LegacyEvidenceProvider):
             return super()._fetch_fulltext(meta, case, reference)
         try:
             uploaded = file.fetch_with(self.resolver.fulltext)
-            matched = uploaded.ok and (_front_matter_match(uploaded.markdown, reference) or
-                                       (file.name.lower().endswith(".pdf") and
-                                        _front_matter_match(_identity_page(file, uploaded.markdown), reference)))
+            matched = ""
+            if uploaded.ok and not _page_conflict(uploaded.markdown, reference, case.ref_raw):
+                matched = _front_matter_match(uploaded.markdown, reference, case.ref_raw)
+                # Inspect a PDF's raw title page only when conversion did not
+                # already establish the title and identifier together.
+                if matched != "identifier" and file.name.lower().endswith(".pdf"):
+                    page = _identity_page(file, uploaded.markdown)
+                    if _page_conflict(page, reference, case.ref_raw):
+                        matched = ""
+                    else:
+                        matched = _front_matter_match(page, reference, case.ref_raw) or matched
             if matched:
                 how = "" if matched == "identifier" else "（首頁或書目沒有識別碼，以篇名與第一作者核對）"
                 return replace(uploaded, note=f"手動上傳：{file.name}{how}")
-            reason = "篇名、第一作者或識別碼無法核對" if uploaded.ok else uploaded.note or uploaded.status.value
+            reason = "篇名、第一作者、出版版本或識別碼無法核對" if uploaded.ok else uploaded.note or uploaded.status.value
         except (ValueError, OSError, RuntimeError) as error:
             reason = type(error).__name__
         automatic = super()._fetch_fulltext(meta, case, reference)
@@ -73,23 +81,57 @@ def _matches_front_matter(markdown, reference):
 
 
 def _names_first_author(byline, reference):
-    """Look for the surname next to the title only, never in body text that merely cites the author."""
+    """Match the first byline entry, not an affiliation, later author or citation."""
     name = (getattr(reference, "first_author", "") or "").split(",", 1)[0]
-    known = _surname_candidates(name)
-    tokens = [token for token in name.split() if token.strip(".,;()[]\u2019'").casefold() in known]
-    # An organization needs more than its last word: "World Health Organization".
-    wanted = " ".join(tokens[-2:] if len(tokens) > 2 else tokens[-1:])
-    if not wanted:
+    first = re.split(r"[,;，；、&\n]|\band\b", byline.strip(), maxsplit=1, flags=re.I)[0]
+    first = re.sub(r"^(?:(?:by|authors?)\b|作者)\s*[:：]?\s*", "", first, flags=re.I)
+    first = re.sub(r"[\d*†‡¹²³]+$", "", first.strip()).strip()
+    if not name or not first or re.search(r"\b(?:university|department|affiliation|edited|editor|cites?|thanks|correspondence|according|institute)\b", first, re.I):
         return False
     for german in (False, True):
-        folded, target = fold_text(byline, german=german), fold_text(wanted, german=german)
-        if target and (re.search(r"(?<!\w)" + re.escape(target) + r"\d*(?!\w)", folded)
-                       or re.search(r"[\u3400-\u9fff]", target) and target in folded):
+        target = fold_text(name, german=german).split()
+        actual = fold_text(first, german=german).split()
+        if not target or not actual:
+            continue
+        if target == actual:
             return True
+        if not re.fullmatch(r"[\w.'’ -]+", first) or not 2 <= len(actual) <= 4:
+            continue
+        if len(target) == 1 and actual[-1] == target[0]:
+            if all(word[0].isupper() for word in first.split()[:-1]):
+                return True
+        if len(target) >= 2 and actual[-1] == target[-1] and target[0][0] == actual[0][0]:
+            if len(target[0]) == 1 or len(actual[0]) == 1:
+                return True
     return False
 
 
-def _front_matter_match(markdown, reference):
+def _page_conflict(text, reference, raw):
+    opening = re.split(r"(?im)^\s*#*\s*(?:abstract|introduction|摘要|緒論|references|methods)\b",
+                       text[:3000], maxsplit=1)[0]
+    year = getattr(reference, "publication_year", None)
+    header = opening.replace(reference.title, "")
+    years = re.findall(r"(?<![\d./])(?:18|19|20)\d{2}(?!\d|\.\d)", header)
+    published = re.findall(r"(?i)\bpublished\b[^\n]{0,32}?\b((?:18|19|20)\d{2})\b", header)
+    if published:
+        years = published
+    if year and years and str(year) not in years:
+        return True
+    edition = edition_number(opening)
+    if edition and edition != edition_number(raw or reference.title):
+        return True
+    if re.search(r"(?im)^\s*#*\s*(?:preprint|accepted manuscript|author.s accepted manuscript|doctoral dissertation|master.s thesis)\b", opening) and not (
+            reference.arxiv_id or re.search(r"preprint|manuscript|thesis|dissertation", raw, re.I)):
+        return True
+    if reference.doi and any(doi_value(v.rstrip(".,;")) != doi_value(reference.doi)
+                             for v in re.findall(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", opening, re.I)):
+        return True
+    identity = extract_reference_metadata(opening)
+    locator = identity.arxiv_id or arxiv_locator(identity.url)
+    return bool(locator and (not reference.arxiv_id or arxiv_version_relation(reference.arxiv_id, locator) != "matched"))
+
+
+def _front_matter_match(markdown, reference, raw=""):
     """Return how the file was bound: "identifier", "title_author" or "" when it was not.
 
     A printed identifier that disagrees always rejects the file. Older papers and entries
@@ -97,7 +139,7 @@ def _front_matter_match(markdown, reference):
     """
     lines = [line.lstrip("# ").strip() for line in markdown.lstrip().splitlines()
              if line.strip() and not line.lstrip().startswith("<!--")]
-    if not lines or not reference.title:
+    if not lines or not reference.title or _page_conflict(markdown, reference, raw):
         return ""
     front = re.split(r"(?im)^\s*(?:references|bibliography|參考文獻)\s*$",
                      "\n".join(lines)[:8000], maxsplit=1)[0]
@@ -108,7 +150,7 @@ def _front_matter_match(markdown, reference):
                  if title_similarity(" ".join(title_lines[i:j]), reference.title) >= .95), None)
     if span is None:
         return ""
-    byline = "\n".join(title_lines[:span[0]]) + "\n" + "\n".join(title_lines[span[1]:])[:400]
+    byline = "\n".join(title_lines[span[1]:])[:400]
     dois = {doi_value(v.rstrip(".,;")) for v in re.findall(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+", front, re.I)}
     identity = extract_reference_metadata(front)
     locator = identity.arxiv_id or arxiv_locator(identity.url)
@@ -127,7 +169,20 @@ def _front_matter_match(markdown, reference):
             return ""
     if reference.doi and dois or reference.arxiv_id and locator:
         return "identifier"
-    return "title_author" if _names_first_author(byline, reference) else ""
+    if reference.arxiv_id and not locator:
+        return ""
+    if fold_text(" ".join(title_lines[slice(*span)])) != fold_text(reference.title):
+        return ""
+    if not _names_first_author(byline, reference):
+        return ""
+    # APA metadata often retains only the family name. Check an available
+    # given-name initial in the original bibliography against the byline.
+    surname = reference.first_author.strip()
+    initial = re.search(r"^\s*(?:\[\d+\]\s*)?" + re.escape(surname) + r",\s*([A-Z])\.", raw)
+    first = re.sub(r"^(?:(?:by|authors?)\b|作者)\s*[:：]?\s*", "", byline, flags=re.I)
+    if initial and not first.startswith(surname) and fold_text(first)[:1] != initial[1].lower():
+        return ""
+    return "title_author"
 
 
 def run_web_review(bundle, variants, limit, output_root, config, *, simulated, upload=None,

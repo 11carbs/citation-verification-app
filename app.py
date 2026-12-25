@@ -29,7 +29,7 @@ from src.results_dashboard import (
     unverifiable_reasons,
 )
 from src.stage_two_models import WEB_GPT, WEB_JEV
-from src.result_table import complete_rows
+from src.result_table import complete_rows, full_review_bytes
 from src.stage_two_web import checked_replay, direct_cache_path, run_pasted_review_items, run_web_review
 from src.whole_paper import extract_whole_paper
 from src.mock_data import MOCK_CLAIM, MOCK_REFERENCES
@@ -533,7 +533,7 @@ with st.expander("更換論文、補傳全文或重新查核") if _completed els
         refs = {p.reference.ref_id: p.reference.raw_text for p in current.ready_pairs}
         if refs:
             with st.expander("② 補傳指定被引文獻全文（選填）" if TEST_MODE else "進階操作 · 補傳被引文獻全文"):
-                st.caption("請選書目再上傳。可逐筆補傳多篇。以篇名加 DOI 或 arXiv 編號核對；沒有編號時改核對篇名與第一作者。未通過會改查公開來源。")
+                st.caption("請選書目再上傳。可逐筆補傳多篇。以篇名加 DOI 或 arXiv 編號核對；沒有編號時核對篇名與第一作者，若年份或版本衝突則不採用。未通過會改查公開來源。")
                 binding = str(st.session_state.paper_file_id)
                 selected = st.selectbox("被引文獻對應書目", list(refs), format_func=refs.get,
                                         key="binding_" + binding)
@@ -815,6 +815,14 @@ if _review is not None:
             st.download_button("下載結果" if TEST_MODE else "下載 CSV", rows_to_csv_bytes(_rows), type="primary", on_click="ignore",
                                file_name=f"{_name}-citation-results.csv", width="stretch",
                                mime="text/csv", help="下載目前這個方法的逐筆表（CSV）。")
+        if not TEST_MODE and not _pasted:
+            if any("結果不明" in (result.get("error") or "")
+                   for row in _review["results"] for result in (row, row.get("q1") or {})):
+                st.warning("部分請求結果不明，已避免重送。請先核對服務帳務，重新上傳可能再次計費。")
+            with st.expander("進階操作 · 下載完整查核紀錄"):
+                st.caption("CSV 的長欄位會節錄。JSON 保留兩個模型的查核紀錄及目前方法的完整明細，含來源全文，請妥善保管。")
+                st.download_button("下載完整 JSON", full_review_bytes(_review, _method, _rows), file_name=f"{_name}-citation-results.json",
+                    mime="application/json", on_click="ignore")
         _categories = ("支持", "不支持", "資訊不足", UNVERIFIABLE)
         _cards = [("總計", _total, 100.0)]
         for name in _categories:

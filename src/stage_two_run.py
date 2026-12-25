@@ -44,9 +44,19 @@ def _transient_evidence(evidence: dict | None) -> bool:
         or evidence.get("abstract_status") == "lookup_failed"))
 
 
+def _unknown_charge(record: dict) -> bool:
+    result = record.get("model_result") or record
+    attempts = (result.get("api") or {}).get("attempts") or []
+    error = str(result.get("error") or record.get("error", "")).lower()
+    return (any(word in error for word in ("結果不明", "逾時", "timeout", "timed out", "http 504", "http 408"))
+            or bool(attempts and attempts[-1].get("http_status") in (None, 408, 504)))
+
+
 def _retryable(record: dict) -> bool:
     """失敗來自連線、限流或服務故障，再查一次可能有結果；「確定沒有來源」不算。"""
-    if record["status"] in {"api_error", "retrieval_error"}:
+    if record["status"] == "api_error":
+        return not _unknown_charge(record)
+    if record["status"] == "retrieval_error":
         return True
     return (record["status"] in {"unverifiable", "snapshot_unverified", "missing_title", "source_input_limit"}
             and (_transient_reference(record.get("reference")) or _transient_evidence(record.get("evidence"))))
@@ -110,18 +120,18 @@ class Checkpoint:
                     "document_id": key[0], "pair_id": key[1], "step": step, **audit,
                 })))
 
-    def discard_transient_sources(self, key: tuple[str, str]) -> None:
+    def discard_transient_sources(self, key: tuple[str, str], *, fallback_only=False) -> None:
         """Forget only failed lookups before a retry; keep the old attempt for audit."""
         with self._lock:
             reference = self.read(key, "reference")
             evidence = self.read(key, "evidence")
             abstract = self.read(key, "source-length-abstract")
             stale = {}
-            if reference and _transient_reference(reference.get("reference")):
+            if not fallback_only and reference and _transient_reference(reference.get("reference")):
                 # Evidence is bound to the reference version, so it has to be fetched again too.
                 stale.update(reference=reference, evidence=evidence)
                 stale["source-length-abstract"] = abstract
-            if evidence and _transient_evidence(evidence.get("evidence")):
+            if not fallback_only and evidence and _transient_evidence(evidence.get("evidence")):
                 stale["evidence"] = evidence
             if _transient_evidence(abstract):
                 stale["source-length-abstract"] = abstract
@@ -271,7 +281,7 @@ class StageTwoRunner:
             if (cached is None or cached["status"] == "q1_stopped"
                     or (self.retry_api_errors and _retryable(cached))
                     or (variant == WEB_GPT and self.checkpoint.retry_direct_errors
-                        and cached["status"] == "api_error" and "結果不明" not in cached.get("error", ""))):
+                        and cached["status"] == "api_error" and not _unknown_charge(cached))):
                 pending.append(variant)
         if not pending:
             return
@@ -288,6 +298,9 @@ class StageTwoRunner:
         if self.retry_api_errors and not any(
                 (self.checkpoint.read(case.key, variant) or {}).get("status") == "completed" for variant in variants):
             self.checkpoint.discard_transient_sources(case.key)
+        elif self.retry_api_errors and _transient_evidence(self.checkpoint.read(case.key, "source-length-abstract")):
+            # Retry only the fallback lookup, retaining the original shared full text.
+            self.checkpoint.discard_transient_sources(case.key, fallback_only=True)
         reference = self._reference(item)
         if self._hold_if_conflicted(item, variants):
             return
@@ -464,7 +477,7 @@ class StageTwoRunner:
                     self._record(item, variant, reference, status="input_limit", error="原始引用句過長")
                 return
         q1 = self.checkpoint.read(case.key, "q1")
-        if q1 is None or (self.retry_api_errors and q1["status"] == "api_error"):
+        if q1 is None or (self.retry_api_errors and q1["status"] == "api_error" and not _unknown_charge(q1)):
             q1 = self._call(self.models.q1, case.claim_text, reference.title)
             self.checkpoint.write(case.key, "q1", q1)
         if q1["status"] != "completed" and not self.checkpoint.shared_source:
@@ -563,7 +576,7 @@ class StageTwoRunner:
                 try:
                     abstract = self.provider.retrieve(case, reference, prefer_abstract=True)
                 except (ValueError, OSError):
-                    abstract = replace(abstract, note="查詢摘要失敗")
+                    abstract = replace(abstract, abstract_status="lookup_failed", note="查詢摘要失敗")
             abstract = replace(abstract, fulltext_status=evidence.fulltext_status,
                                fulltext_requests=evidence.fulltext_requests,
                                note="；".join(filter(None, (note, abstract.note))))

@@ -189,6 +189,12 @@ def _csv_excerpt(text: str) -> str:
     return f"{text[:_CSV_EXCERPT_CHARS]}…（節錄，原文共 {len(text)} 字元）"
 
 
+def full_review_bytes(review, method, rows):
+    """Preserve both models' records, including raw outputs, plus unrun rows."""
+    return json.dumps({**review, "selected_method": method, "full_rows": rows},
+                      ensure_ascii=False).encode("utf-8")
+
+
 def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     """utf-8-sig，Excel 開中文不會變亂碼。"""
     buffer = io.StringIO()
