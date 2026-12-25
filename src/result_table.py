@@ -40,6 +40,8 @@ def evidence_sent(row: dict) -> str:
 
 
 def _reference_link(case: dict, reference: dict) -> str:
+    if reference.get("unregistered_doi") and not reference.get("url"):
+        return f"https://doi.org/{reference['doi']}"  # The links in the entry lead to a DOI that does not exist.
     for value in (reference.get("url"), case.get("url")):
         if isinstance(value, str) and value.startswith(("http://", "https://")):
             return value

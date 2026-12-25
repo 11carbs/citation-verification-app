@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, fold_text, same_name, title_similarity
+from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, fold_text, normalize_title, same_name, title_similarity
 from src.reference_metadata import ReferenceMetadata
 
 
@@ -379,3 +379,138 @@ def match_reference(
         status=MatchStatus.CONFIRMED, title=candidate_title, doi=doi,
         score=score, candidate_title=candidate_title, note=note, main_title=base.main_title,
     )
+
+
+_DASH = r"\s*[-‐‑–—]+\s*"
+_VOLUME = re.compile(r"\bvol(?:ume)?\.?\s*(\d+)", re.I)
+_PAGES = re.compile(r"\bpp?\.?\s*(\d+)" + _DASH + r"(\d+)", re.I)
+# Styles without "vol." and "pp." print "19, 821–834", "19(4), 821–834" or "19(4):821–834".
+_VOLUME_PAGES = re.compile(r"(?<![\d.])(\d{1,4})\s*(?:\([^)]*\))?\s*[,:]\s*(?:pp?\.?\s*)?(\d+)" + _DASH + r"(\d+)", re.I)
+_ORDINAL = re.compile(r"[ivx]+|\d+")
+_BOOK_TYPES = frozenset({"book", "monograph", "edited-book"})
+
+
+def _full_range(first: str, last: str) -> tuple[int, int]:
+    """Expand a shortened end page: 364–77 is 364–377."""
+    return int(first), int(first[:-len(last)] + last if len(last) < len(first) else last)
+
+
+def _printed_anchor(published: str, item: dict) -> bool | None:
+    """Compare printed volume and page range: True if both agree, False if either differs, None if unknown."""
+    volume, pages = _VOLUME.search(published), _PAGES.search(published)
+    volume, pages = volume and volume[1], pages and pages.groups()
+    compact = _VOLUME_PAGES.search(published)
+    if compact and not 1900 <= int(compact[1]) <= 2100:  # "Dublin, 2024, pp. 215–219" prints a year there.
+        volume, pages = volume or compact[1], pages or compact.groups()[1:]
+    indexed_volume = str(item.get("volume") or "")
+    indexed_pages = re.fullmatch(r"(\d+)" + _DASH + r"(\d+)", str(item.get("page") or ""))
+    same_volume = int(volume) == int(indexed_volume) if volume and indexed_volume.isdecimal() else None
+    same_pages = _full_range(*pages) == _full_range(*indexed_pages.groups()) if pages and indexed_pages else None
+    if same_volume is False or same_pages is False:
+        return False
+    return True if same_volume and same_pages else None
+
+
+def _printed_venue(published: str, item: dict) -> bool:
+    """The entry names the place of publication: the same title often exists as a paper and as an article."""
+    names = [*(item.get("container-title") or []), *(item.get("short-container-title") or [])]
+    if item.get("type") in _BOOK_TYPES:
+        names.append(item.get("publisher"))
+    text = f" {fold_text(published)} "
+    return any(f" {fold_text(name)} " in text for name in names if name and fold_text(name))
+
+
+def _identical_title(left: str, right: str) -> bool:
+    # Folding drops accents, which are part of the letter in Japanese, and symbols, which tell C++ from C#.
+    fold = fold_text if (left + right).isascii() or not re.search(r"[\u3040-\u9fff\uac00-\ud7af]", left + right) else normalize_title
+    return fold(left) == fold(right) and _symbols(left) == _symbols(right)
+
+
+def _symbols(title: str) -> list[str]:
+    return re.findall(r"[+#*]", title)
+
+
+def _cited_name(name: str, raw: str, authors: list) -> str:
+    """APA parsing keeps the surname alone; restore the initial printed in "Zhang, J." or "Zhang, Jing"."""
+    if not name or "," in name or "." in name:
+        return name
+    after = r"(?<!\w)" + re.escape(name) + r",\s*"
+    if len(name.split()) > 1:
+        # "van der Berg, W." holds a surname. "Shengmin Xu, J. Ning" lists two people.
+        found = re.search(after + r"([A-Z])\.(?:[\s-]*[A-Z]\.)*\s*(?:[,&(;.]|and\b|et\b|$)", raw[:300])
+        return f"{found[1]}. {name}" if found else name
+    found = re.search(after + r"([A-Z][\w-]*)", raw[:300])
+    # In "Zhang, Wang, and Li" the next word is another author, not a given name.
+    if not found or len(found[1]) > 1 and any(same_name(found[1], a.get("family") or "") for a in authors[1:]):
+        return name
+    return f"{found[1][0]}. {name}"
+
+
+def _same_work(raw: str, published: str, meta: ReferenceMetadata, item: dict) -> tuple[bool, bool] | None:
+    """(volume and pages agree, title and author agree exactly), or None when the record is another work."""
+    title, kind = crossref_title(item), str(item.get("type") or "").casefold()
+    authors = [author for author in item.get("author") or [] if isinstance(author, dict)]
+    if not item.get("DOI") or not title or not authors or kind in REJECTED_CROSSREF_TYPES or publication_conflict(raw, item, meta):
+        return None
+    if (kind == "posted-content" and not re.search(r"preprint|rxiv|ssrn", raw, re.I)
+            or kind == "dissertation" and not re.search(r"thesis|dissertation", raw, re.I)
+            or kind == "dataset" and not re.search(r"data\s?set|\[data\]", raw, re.I)):
+        return None
+    anchor = _printed_anchor(published, item)
+    if anchor is False or meta.publication_year not in _publication_years(item):
+        return None
+    if not anchor and not _printed_venue(published, item):
+        return None
+    same_title = _identical_title(meta.title, title)
+    if not same_title:
+        parts = [[word for word in fold_text(text).split() if _ORDINAL.fullmatch(word)] for text in (meta.title, title)]
+        if not anchor or parts[0] != parts[1] or _symbols(meta.title) != _symbols(title) or not (
+                title_similarity(meta.title, title) >= 0.90 or matches_main_title(meta, item)):
+            return None
+    name, family = _cited_name(meta.first_author, raw, authors), authors[0].get("family") or authors[0].get("name") or ""
+    same_author = first_author_matches(name, authors[0])
+    if not same_author and not (anchor and first_author_matches(name, {"family": family})):
+        return None
+    return bool(anchor), same_title and same_author
+
+
+def match_unregistered_doi(raw: str, meta: ReferenceMetadata, http: HttpClient) -> tuple[MatchDecision, dict]:
+    """Find the work behind a misprinted DOI by title, first author and year.
+
+    The entry must also name the venue on record, or print its volume and page range. When the title is
+    only nearly identical, or the given name differs, volume and pages are required: sibling papers of one
+    group share most of a title, and a common surname proves little.
+    """
+    if not (meta.title and meta.first_author and meta.publication_year) or len(fold_text(meta.title)) < 12:
+        return MatchDecision(note="書目缺少可核對的篇名、第一作者或年份，不改用篇名查詢"), {}
+    if edition_number(raw):
+        return MatchDecision(note="書目指定書籍版次，篇名查詢無法核對版次，不採用"), {}
+    code, payload, error = http.get(CROSSREF_BASE, {
+        "query.bibliographic": f"{meta.title} {meta.first_author}"[:MAX_QUERY_CHARS], "rows": 5,
+        "select": "DOI,title,subtitle,author,issued,published-print,published-online,type,volume,page,"
+                  "container-title,short-container-title,publisher,score"})
+    if error or code != 200 or not isinstance(payload, dict):
+        return MatchDecision(MatchStatus.LOOKUP_FAILED, note=f"篇名查詢失敗（HTTP {code}），未能確認是哪一篇"), {}
+    entry = " ".join(raw.split())
+    at = entry.casefold().find(meta.title.casefold())
+    published = entry[at + len(meta.title):] if at >= 0 else entry
+    published = re.sub(r"\S*10\.\d{4,9}/\S+", " ", published)
+    found = {}
+    items = (payload.get("message") or {}).get("items")
+    for item in items if isinstance(items, list) else []:
+        try:
+            same = _same_work(raw, published, meta, item)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            continue  # One malformed record must not hide the others.
+        if same:
+            found[str(item["DOI"]).lower()] = (*same, item)
+    best = [doi for doi in found if found[doi][0]] or list(found)
+    if not best:
+        return MatchDecision(MatchStatus.NO_CANDIDATE, note="改用篇名查詢，沒有篇名、第一作者、年份及出處都相符的紀錄"), {}
+    if len(best) > 1:
+        return MatchDecision(MatchStatus.TITLE_DISAGREEMENT, note="改用篇名查詢，有多筆相符，無法確定是哪一筆"), {}
+    _, exact, item = found[best[0]]
+    title = crossref_title(item)
+    note = "篇名、第一作者、年份及出處相符" if exact else "篇名或作者縮寫略有出入，但第一作者姓氏、年份、卷號及頁碼相符"
+    return MatchDecision(MatchStatus.CONFIRMED, title=title, doi=best[0], score=float(item.get("score") or 0),
+                         candidate_title=title, note=note), item
