@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, same_name, title_similarity
+from src.reference_lookup import CROSSREF_BASE, HttpClient, crossref_main_title, crossref_title, fold_text, same_name, title_similarity
 from src.reference_metadata import ReferenceMetadata
 
 
@@ -190,7 +190,7 @@ def publication_conflict(raw, record, meta):
         authors = record.get("author") or []
         if authors and meta.first_author:
             family = authors[0].get("family") or authors[0].get("name")
-            if family and not _first_matches(meta.first_author, family):
+            if family and not _first_matches(meta.first_author, authors[0]):
                 return "第一作者不符"
     edition = edition_number(raw)
     actual = str(record.get("edition-number") or "").strip()
@@ -200,11 +200,28 @@ def publication_conflict(raw, record, meta):
     return ""
 
 
-def _first_matches(name, family):
+def _first_matches(name, author):
+    """Compare a cited first author with a Crossref author record.
+
+    Entries write the same person as ``Dai``, ``Z. Dai``, ``Zihang Dai`` (ACL) or
+    ``Dai Z`` (Vancouver), while Crossref keeps the family name in its own field.
+    The whole family name must match. A given name present on both sides must also
+    agree on its initial, so ``Jun Li`` is not accepted for ``Wei Li``.
+    """
+    family = author.get("family") or author.get("name") or ""
     if same_name(name, family):
         return True
-    # IEEE entries may retain initials before the surname.
-    return same_name(re.sub(r"^(?:[A-Z]\.\s*)+", "", name or ""), family)
+    written = re.findall(r"[^\s.]+", name or "")
+    given = fold_text(author.get("given") or "")
+    for german in (False, True):
+        words = [fold_text(word, german=german) for word in written]
+        target = fold_text(family, german=german)
+        for size in range(1, len(words)):
+            if " ".join(words[-size:]) == target:
+                return not given or not words[0] or words[0][0] == given[0]
+            if " ".join(words[:size]) == target and all(_is_initials(word) for word in written[size:]):
+                return not given or not words[size] or words[size][0] == given[0]
+    return False
 
 
 def _publication_years(record):
@@ -220,7 +237,7 @@ def matches_main_title(meta, record):
         return False
     authors = record.get("author") or []
     first = authors[0] if authors and isinstance(authors[0], dict) else {}
-    if not _first_matches(meta.first_author, first.get("family") or first.get("name") or ""):
+    if not _first_matches(meta.first_author, first):
         return False
     years = _publication_years(record)
     return bool(meta.publication_year and meta.publication_year in years)
@@ -298,7 +315,9 @@ def match_reference(
     # 分數還可能是全場最高，分數與作者核對都擋不住它
     record_type = str(item.get("type") or "").casefold()
     manuscript = re.search(r"\b(?:manuscript submitted for publication|unpublished manuscript)\b", raw_reference, re.I)
-    if (publication_conflict(raw_reference, item, meta) or record_type in REJECTED_CROSSREF_TYPES
+    if conflict := publication_conflict(raw_reference, item, meta):
+        return replace(base, status=MatchStatus.WRONG_TYPE, doi="", note=f"Crossref 候選與書目不符：{conflict}")
+    if (record_type in REJECTED_CROSSREF_TYPES
             or (meta.venue and record_type and record_type != "journal-article")
             or (manuscript and record_type in {"journal-article", "book", "proceedings-article"})):
         return replace(
@@ -328,7 +347,12 @@ def match_reference(
     # 分數再高也要作者相符。分數是 Crossref 自己給的，拿它驗證它自己的答案
     # 不叫驗證；作者是我們從原文獨立抽出來的，那才是另一個證據來源。
     surnames = _surname_candidates(meta.first_author)
-    if not surnames:
+    # Du、Le、Do 既是歐語姓氏前綴也是常見的東亞姓氏，會被當成雜訊濾掉。
+    # 完整姓名已與候選的第一作者相符時，不需要再靠單一 token 比對。
+    authors = item.get("author")
+    first = authors[0] if isinstance(authors, list) and authors and isinstance(authors[0], dict) else {}
+    same_first_author = _first_matches(meta.first_author, first)
+    if not surnames and not same_first_author:
         return replace(
             base, status=MatchStatus.AUTHOR_MISMATCH,
             note="抽不到第一作者，沒有獨立證據可以核對這個候選",
@@ -337,7 +361,8 @@ def match_reference(
     organization = meta.first_author.strip(" .").casefold()
     group_match = any(isinstance(a, dict) and str(a.get("name", "")).strip(" .").casefold() == organization
                       for a in item.get("author") or ())
-    if not base.main_title and not group_match and not any(name in found for name in surnames):
+    if (not base.main_title and not group_match and not same_first_author
+            and not any(name in found for name in surnames)):
         return replace(
             base, status=MatchStatus.AUTHOR_MISMATCH,
             note=f"第一作者「{meta.first_author}」不在候選的作者清單裡",
