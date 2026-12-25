@@ -159,6 +159,7 @@ class PreparedReference:
     title_source: str = "bibliography"
     cache_hit: bool = False
     timing: dict | None = None
+    unregistered_doi: str = ""  # 書目印的 DOI 不存在、改用篇名查到 ``doi`` 時，保留原本印的那個
 
     @property
     def identity_state(self) -> str:
@@ -196,7 +197,8 @@ def snapshot_binding(case: CitationCase, reference: PreparedReference, evidence:
         "bibliography_fingerprint": fingerprint([case.document_id, case.pair_id, case.ref_id, case.ref_raw,
                                                   case.claim_text, case.doi, case.url, case.title]),
         "reference_fingerprint": fingerprint([reference.source_identity, reference.title,
-                                               reference.identity_status, reference.version]),
+                                               reference.identity_status, reference.version,
+                                               *([reference.unregistered_doi] if reference.unregistered_doi else [])]),
         "content_fingerprint": fingerprint(evidence.text),
         "evidence_fingerprint": fingerprint([evidence.basis, evidence.text, evidence.source, evidence.url,
                                               evidence.locations, evidence.source_identity, evidence.source_version,
@@ -356,7 +358,8 @@ def _from_frozen(payload: dict, *, pinned: bool) -> list[InputCase]:
             raise ValueError("篇名備援文字必須與記錄的篇名一致。")
         if len(evidence.text) > MAX_EVIDENCE_CHARS:
             raise ValueError("固定證據超過可審查的字數上限。")
-        for field in ("title", "doi", "url", "arxiv_id", "identity_status", "version", "title_source"):
+        for field in ("title", "doi", "url", "arxiv_id", "identity_status", "version", "title_source",
+                      "unregistered_doi"):
             _string(reference_data, field)
         if reference.publication_year is not None and type(reference.publication_year) is not int:
             raise ValueError("固定證據的出版年份須為整數或空值。")
@@ -364,7 +367,7 @@ def _from_frozen(payload: dict, *, pinned: bool) -> list[InputCase]:
             _string(evidence_data, field)
         parsed = extract_reference_metadata(case.ref_raw)
         expected_dois = {doi_value(value) for value in (case.doi, parsed.doi) if doi_value(value)}
-        if expected_dois and expected_dois != {doi_value(reference.doi)}:
+        if expected_dois and expected_dois != {doi_value(reference.unregistered_doi or reference.doi)}:
             raise ValueError("固定證據的 DOI 與原始書目衝突。")
         expected_arxiv = parsed.arxiv_id.casefold() or arxiv_locator(case.url)
         actual_arxiv = reference.arxiv_id.casefold()

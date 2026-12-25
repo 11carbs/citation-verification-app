@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from typing import Protocol
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
@@ -26,6 +26,7 @@ from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdap
 from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference, first_author_matches, matches_main_title as _matches_main_title, publication_conflict
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
+from src.reference_matching import match_unregistered_doi
 from src.source_evidence import EvidenceResolver
 from src.stage_two_inputs import (
     CitationCase, EvidenceSnapshot, MAX_EVIDENCE_CHARS, PreparedReference, arxiv_locator,
@@ -34,6 +35,9 @@ from src.stage_two_inputs import (
 
 
 MAX_FULLTEXT_CHARS = 8_000_000
+DOI_HANDLES = "https://doi.org/api/handles"
+# 書目印的 DOI 不存在時，改用篇名查 Crossref。設為 False 就回到「查不到 DOI 即停止」。
+SEARCH_TITLE_WHEN_DOI_UNREGISTERED = True
 # Older arXiv editions to compare when a paper was renamed after being cited.
 MAX_ARXIV_EDITIONS = 5
 # These venues publish without Crossref records, so a failed Crossref match says
@@ -313,6 +317,9 @@ class LegacyEvidenceProvider:
                     return self._arxiv_title(reference) if meta.arxiv_id else reference
             reference = replace(reference, identity_status="lookup_failed",
                                 note=f"Crossref DOI 未取得可核對的篇名（HTTP {code}）")
+            if (SEARCH_TITLE_WHEN_DOI_UNREGISTERED and self.complete_source and code == 404
+                    and not meta.arxiv_id and self.resolver.match_references):
+                return self._unregistered_doi(raw, meta, reference)
         if meta.arxiv_id:
             return self._arxiv_title(reference)
         if not meta.has_identifier and self.resolver.match_references:
@@ -332,6 +339,25 @@ class LegacyEvidenceProvider:
                                version=fingerprint([decision.doi, decision.title, meta.publication_year]))
             return replace(reference, identity_status=decision.status.name.lower(), note=decision.note)
         return reference
+
+    def _unregistered_doi(self, raw: str, meta: ReferenceMetadata, reference: PreparedReference) -> PreparedReference:
+        """The printed DOI does not exist: look the work up by title instead."""
+        http = self.resolver.lookup.http
+        # Crossref only knows its own DOIs. arXiv, Zenodo and others are registered elsewhere and stay as printed.
+        code, _, _ = http.get(f"{DOI_HANDLES}/{quote(meta.doi, safe='/')}")
+        if code != 404:
+            return reference
+        decision, record = match_unregistered_doi(raw, meta, http)
+        problem = _record_conflict(meta, record) if decision.confirmed else ""
+        if not decision.confirmed or problem:
+            return replace(reference, note=f"書目所列 DOI {meta.doi} 未登記；{problem or decision.note}")
+        # The printed DOI link leads nowhere, so it must not be fetched as a source.
+        linked = extract_reference_metadata(unquote(meta.url)).doi
+        url = "" if linked and linked != decision.doi else meta.url
+        return replace(reference, title=decision.title, doi=decision.doi, url=url, identity_status="crossref_match",
+                       note=f"書目所列 DOI {meta.doi} 未登記，改用篇名查到 {decision.doi}；{decision.note}",
+                       title_source="crossref", unregistered_doi=meta.doi,
+                       version=fingerprint([decision.doi, decision.title, meta.publication_year]))
 
     def _anthology_record(self, paper_id: str, meta: ReferenceMetadata) -> bool:
         """Check title, first author and year against the official ACL Anthology page."""
