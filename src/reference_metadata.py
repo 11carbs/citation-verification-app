@@ -34,8 +34,9 @@ _DOI_QUERY_TAIL_RE = re.compile(r"[?#&].*$")
 _DOI_SHAPE_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _URL_RE = re.compile(r"https?://[^\s\"“”<>]+", re.IGNORECASE)
 # arXiv:2602.23452 / arXiv:2602.23452v2 / arxiv.org/abs/2602.23452 / 舊式 cs.CL/0112017
+# DBLP 匯出的寫法：ArXiv preprint, abs/2212.08037 / CoRR, abs/1706.03762
 _ARXIV_RE = re.compile(
-    r"(?:arxiv[:\s/]+|arxiv\.org/(?:abs|pdf)/)"
+    r"(?:arxiv[:\s/]+|arxiv\.org/(?:abs|pdf)/|\b(?:arxiv(?:\s+preprint)?|corr)[,.:\s]+abs/)"
     r"(?P<id>\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)",
     re.IGNORECASE,
 )
@@ -50,11 +51,18 @@ _URLISH_CONT_RE = re.compile(r"^[A-Za-z0-9\-._~/?#=&%+]+(\s|$)")
 # Joining those with a space loses the whole URL, so rejoin them with nothing.
 _SCHEME_TAIL_RE = re.compile(r"(?:^|\s)(?:h|ht|htt|http|https|https?:|https?:/)$", re.IGNORECASE)
 _SCHEME_HEAD_RE = re.compile(r"^(?:s?://|//|ttps?://|tps?://|ps?://)", re.IGNORECASE)
+# 問號或驚嘆號後面接小寫單字，是同一個篇名的後半句
+# （「Can’t remember details in long documents? you need some r&r.」），不是篇名結尾。
+# 出處也可能小寫開頭（in、arXiv、網域），那些仍然算篇名結束。
+_TITLE_END = (
+    r"(?:\.|[?!](?!\s+(?!(?:in|arxiv|corr|preprint|proceedings|proc|available|accessed|retrieved|url|doi)\b)"
+    r"[a-z][a-z'’-]*\s))(?:\s|$)"
+)
 # 作者年份制（APA／ACL／Chicago 等）：「作者. 年份. 篇名. 出處」。
 # 篇名沒有引號，所以引號那條抓不到，改用句點切。年份後面允許 a/b 區分同年同作者。
 _AUTHOR_YEAR_RE = re.compile(
     r"^(?P<authors>.{3,400}?)\.\s*(?P<year>(?:19|20)\d{2})(?P<suffix>[a-z])?\.\s*"
-    r"(?P<title>.{5,400}?)[.?!](?:\s|$)",
+    r"(?P<title>.{5,400}?)" + _TITLE_END,
     re.DOTALL,
 )
 # PDF 換行斷字：「af- fecting」要還原成「affecting」。
@@ -104,7 +112,7 @@ _DOI_RESOLVER_HOSTS = ("doi.org", "dx.doi.org", "doi.wiley.com")
 # 作者年份制寫法（7,294 筆實測佔 32%，ACL 那種裸年份只有 1%）。
 _PAREN_YEAR_RE = re.compile(
     r"^(?P<authors>.{3,1800}?)\(\s*(?P<year>(?:19|20)\d{2})[a-z]?\s*\)\s*[.,:]?\s*"
-    r"(?P<title>.{5,400}?)[.?!](?:\s|$)",
+    r"(?P<title>.{5,400}?)" + _TITLE_END,
     re.DOTALL,
 )
 # arXiv 的 HTML 書目會在每筆前面加一個引用鍵：

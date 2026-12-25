@@ -22,7 +22,7 @@ _VENUE = re.compile(
     re.I,
 )
 _AFTER_QUESTION_VENUE = re.compile(
-    r"(?<=[?!])\s+(?=(?:In\s|[A-Z][A-Za-z& -]{3,80}"
+    r"(?<=[?!])\s+(?=(?:In\s|(?i:arxiv)\b|CoRR\b|[\w-]+(?:\.[\w-]+)+/|[A-Z][A-Za-z& -]{3,80}"
     r"(?:,\s*\d|\.\s*(?:19|20)\d{2})))"
 )
 _DATE_TAIL = re.compile(r",?\s+(?:(?:January|February|March|April|May|June|July|August|"
