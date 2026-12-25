@@ -1060,6 +1060,39 @@ def citation_target(case) -> int | str | None:
     return next(iter(targets)) if len(targets) == 1 else None
 
 
+_BODY_HEADING = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:(?:chapter\s+)?(?:\d+(?:\.\d+)*|[IVX]+)[.):：]?\s+)?"
+    r"(?:abstract|introduction|background|related work|literature review|(?:materials and )?methods?|"
+    r"methodology|results?|discussion|conclusions?|摘要|緒論|绪论|前言|導論|文獻探討|文獻回顧|研究方法|結論|结论)"
+    r"(?:\*\*)?\s*[:：]?\s*$"
+    r"|^\s*(?:#{1,6}\s*)?(?:chapter\s+(?:\d+|[IVX]+)|第\s*[一二三四五六七八九十\d]+\s*章)\b.*$",
+    re.I,
+)
+
+
+def _looks_like_bibliography(lines: list[_Line]) -> bool:
+    """Tell a real reference list from a contents-page entry followed by the paper body.
+
+    Body sentences such as "Smith and Jones (2019) argue" and table columns named
+    "references" also parse as entries, so stop at the first body heading and require
+    most entries to have a title and the shape of an entry.
+    """
+    stop = next((i for i, line in enumerate(lines) if _BODY_HEADING.match(line.text)), len(lines))
+    entries = _parse_references(lines[:stop])
+    return bool(entries) and 2 * sum(map(_looks_like_entry, entries)) >= len(entries)
+
+
+def _looks_like_entry(ref: ReferenceCandidate) -> bool:
+    raw = ref.raw_text.strip()
+    if not ref.title:
+        # Physics and chemistry styles print no titles: "[1] A. Smith, Phys. Rev. Lett. 12, 345 (2019)."
+        return ref.ref_id.startswith("ref_n_") and bool(re.search(rf"\b{_YEAR}\b", raw, re.I))
+    cited_year = re.search(rf"[（(]{_YEAR}(?:[,，][^()（）]*)?[)）]", raw, re.I)
+    # In prose the year runs straight into the sentence: "Masic (2013, p. 150) suggests".
+    return (not ref.ref_id.startswith("ref_a_") or not cited_year or bool(_APA_PERSON_START.match(raw))
+            or bool(re.match(r"\s*[.,:;。，：]", raw[cited_year.end():])))
+
+
 def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     """Extract explicit cited claims and their own bibliography entries."""
     all_lines = _lines(document)
@@ -1082,7 +1115,7 @@ def extract_whole_paper(document: ConvertedDocument) -> WholePaperOutcome:
     section_found = bool(headings or note_references)
     # Ignore a contents-page heading. Never bind main text to a later appendix.
     regions = [(start, stop) for start, stop in zip(headings, headings[1:] + [len(lines)])
-               if _parse_references(lines[start + 1:stop])] if len(headings) > 1 else []
+               if _looks_like_bibliography(lines[start + 1:stop])] if len(headings) > 1 else []
     boundary, region_end = regions[0] if regions else (headings[-1] if headings else len(lines), len(lines))
     table_blocks = _table_block_ids(document)
     charts = _chart_blocks(document)

@@ -161,6 +161,34 @@ def filter_rows(rows: list[dict], category: str | None) -> list[dict]:
     return [row for row in rows if row["判斷結果"] == category]
 
 
+# Excel 單一儲存格最多 32,767 字元，超過會截斷或把內容擠到別列。
+CSV_CELL_CHARS = 32_000
+_CSV_EXCERPT_CHARS = 1_000
+
+
+def _csv_cell(name: str, value):
+    """長文只留開頭並寫明原長度；完整來源在網頁明細，指紋另列於 SHA256 欄。"""
+    if not isinstance(value, str) or len(value) <= CSV_CELL_CHARS:
+        return value
+    if name == "實際輸入":
+        try:
+            state = json.loads(value)
+        except ValueError:
+            state = None
+        if isinstance(state, dict):
+            short = json.dumps({key: _csv_excerpt(item) if isinstance(item, str) else item
+                                for key, item in state.items()}, ensure_ascii=False)
+            if len(short) <= CSV_CELL_CHARS:
+                return short
+    return _csv_excerpt(value)
+
+
+def _csv_excerpt(text: str) -> str:
+    if len(text) <= _CSV_EXCERPT_CHARS:
+        return text
+    return f"{text[:_CSV_EXCERPT_CHARS]}…（節錄，原文共 {len(text)} 字元）"
+
+
 def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     """utf-8-sig，Excel 開中文不會變亂碼。"""
     buffer = io.StringIO()
@@ -171,7 +199,8 @@ def rows_to_csv_bytes(rows: list[dict]) -> bytes:
     writer = csv.DictWriter(buffer, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
     for row in rows:
-        writer.writerow({name: row.get(name, row.get("來源證據", "") if name == "來源文字" else "") for name in columns})
+        writer.writerow({name: _csv_cell(name, row.get(name, row.get("來源證據", "") if name == "來源文字" else ""))
+                         for name in columns})
     return buffer.getvalue().encode("utf-8-sig")
 
 

@@ -532,3 +532,27 @@ def test_public_review_uses_whole_paper_and_keeps_request_limit(tmp_path, monkey
     next(b for b in app.button if b.label == "開始查核").click().run()
     assert calls == [(6, 54, False)]
     assert "測試停止" in texts(app, "error")
+
+
+def test_supplements_for_several_references_are_kept_together(tmp_path, monkeypatch):
+    app = uploaded(tmp_path, monkeypatch, claims=2)
+
+    def supplement():
+        return next(box for box in app.file_uploader if box.label == "被引文獻全文")
+
+    choice = next(box for box in app.selectbox if box.label == "被引文獻對應書目")
+    refs = list(app.session_state["paper_bundle"].ready_pairs)
+    first, second = (pair.reference.ref_id for pair in refs)
+    supplement().set_value(("one.txt", b"one", "text/plain")).run()
+    assert set(app.session_state["paper_uploads"]) == {first}
+    choice.select(second).run()
+    supplement().set_value(("two.txt", b"two", "text/plain")).run()
+    assert not app.exception
+    assert {k: f.name for k, f in app.session_state["paper_uploads"].items()} == {first: "one.txt", second: "two.txt"}
+
+    next(button for button in app.button if button.label == "移除").click().run()
+    assert set(app.session_state["paper_uploads"]) == {second}
+    start_button(app).click().run()
+    assert not app.exception
+    sent = app.session_state["paper_review"]["manifest"]["settings"]["manual_upload"]
+    assert [entry[:2] for entry in sent] == [[second, "two.txt"]]

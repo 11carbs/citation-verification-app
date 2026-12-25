@@ -35,6 +35,7 @@ from email.utils import parsedate_to_datetime
 import re
 from threading import Lock
 import time
+import unicodedata
 from typing import Protocol
 from urllib.parse import quote, urlsplit
 
@@ -91,6 +92,31 @@ def normalize_title(title: str) -> str:
     if not isinstance(title, str):
         return ""
     return " ".join("".join(char if char.isalnum() else " " for char in clean_text(title).casefold()).split())
+
+
+_LETTERS = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe", "ß": "ss"})
+
+
+def fold_text(value: str, *, german: bool = False) -> str:
+    """Normalize spelling variants only: accents, "&"/"and" and letters without a decomposition."""
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFC", clean_text(value)).casefold().replace("&", " and ")
+    if german:
+        text = text.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+    text = unicodedata.normalize("NFKD", text.translate(_LETTERS))
+    return normalize_title("".join(char for char in text if not unicodedata.combining(char)))
+
+
+def same_name(left: str, right: str) -> bool:
+    """Compare names while treating Müller, Muller and Mueller as one spelling."""
+    a, b = ({fold_text(value), fold_text(value, german=True)} - {""} for value in (left, right))
+    return bool(a & b)
+
+
+def crossref_main_title(record: dict) -> str:
+    values = record.get("title")
+    return values[0].strip() if isinstance(values, list) and values and isinstance(values[0], str) else ""
 
 
 def crossref_title(record: dict) -> str:
@@ -385,6 +411,21 @@ class RequestsClient:
         return " ".join(value.split())[:800]
 
 
+_SENTENCE_END = re.compile(r"""[.。!?！？][\s"’”')\]]*$""")
+# A notice counts only right after a finished sentence, so a clipped body never matches.
+_ABSTRACT_NOTICE = re.compile(
+    r"""(?P<end>[.。!?！？]["’”')\]]{0,3})\s{0,20}(?:"""
+    r"""[(\[]?(?:APA\s)?PsycInfo\sDatabase\sRecord\b"""
+    r"""|(?:Copyright|\(c\))[^.]{0,20}(?:19|20)\d{2}\b"""
+    r"""|©"""
+    r"""|(?:Key\s?words(?:\sand\sphrases)?|Index\sTerms|JEL(?:\s(?:Classification|Codes?))?|關鍵詞|關鍵字|关键词)\s?[:：—-]"""
+    r""")""", re.I)
+
+
+def _ends_complete(abstract: str) -> bool:
+    return bool(_SENTENCE_END.search(abstract) or _ABSTRACT_NOTICE.search(abstract, 40))
+
+
 class _Lookup:
     """One lookup run for one reference; collects notes along the way."""
 
@@ -419,8 +460,9 @@ class _Lookup:
         problem = abstract_problem(abstract)
         # Older indexes sometimes store a clipped opening paragraph as an
         # abstract, without any explicit ellipsis. Never complete it ourselves.
+        # Notices and keyword lists after a complete abstract are not clipping.
         if (not problem and source == "OpenAlex" and len(abstract) >= 200
-                and not re.search(r"""[.。!?！？][\s"’”')\]]*$""", abstract)):
+                and not _ends_complete(abstract)):
             problem = "索引文字結尾不完整，無法確認為完整摘要"
         if not problem:
             return True

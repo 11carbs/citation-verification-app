@@ -22,7 +22,7 @@ from src.abstract_sources import ARXIV_ID, AbstractHTML, abstract_problem, doi_v
 from src.complete_source import complete_text
 from src.evidence_retrieval import find_evidence
 from src.fulltext_sources import FullTextFetcher, ARXIV_API, CACHE_SCHEMA_VERSION, FullTextCache, FullTextResult, FullTextStatus
-from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_title, normalize_title, title_similarity
+from src.reference_lookup import CROSSREF_BASE, TITLE_MATCH, ReferenceLookupAdapter, crossref_main_title, crossref_title, fold_text, normalize_title, same_name, title_similarity
 from src.reference_matching import REJECTED_CROSSREF_TYPES, match_reference
 from src.reference_metadata import ReferenceMetadata, extract_reference_metadata
 from src.schemas import CitationPair, EvidenceBasis, SourceStatus
@@ -105,7 +105,27 @@ def _identifier_conflicts(expected: ReferenceMetadata, candidate: ReferenceMetad
         expected.doi and candidate.doi and doi_value(expected.doi) != doi_value(candidate.doi)
         or expected.arxiv_id and candidate.arxiv_id and _arxiv_work(expected.arxiv_id) != _arxiv_work(candidate.arxiv_id)
         or expected.title and candidate.title and title_similarity(expected.title, candidate.title) < TITLE_MATCH
+        and not _same_work_without_subtitle(expected, candidate)
     )
+
+
+def _same_work_without_subtitle(expected: ReferenceMetadata, candidate: ReferenceMetadata) -> bool:
+    """The same DOI with and without its subtitle is one work, not a conflict."""
+    if not (expected.doi and candidate.doi and doi_value(expected.doi) == doi_value(candidate.doi)):
+        return False
+    short, long = sorted((fold_text(expected.title), fold_text(candidate.title)), key=len)
+    return bool(short) and long.startswith(short + " ")
+
+
+def _matches_main_title(meta, record):
+    """Accept a bibliography that omits the subtitle of the record its DOI points to."""
+    if not meta.title or title_similarity(meta.title, crossref_main_title(record)) < TITLE_MATCH:
+        return False
+    names = [str(a.get("family") or a.get("name") or "") for a in record.get("author") or [] if isinstance(a, dict)]
+    if not meta.first_author or not any(names):
+        return True
+    return any(same_name(meta.first_author, name) or same_name(meta.first_author.split()[-1], name.split()[-1])
+               for name in names if name.strip())
 
 
 def _record_conflict(meta, record):
@@ -122,10 +142,10 @@ def _record_conflict(meta, record):
     if authors and meta.first_author:
         author = authors[0]
         surname = author.get("family") or author.get("name")
-        if surname and normalize_title(surname) != normalize_title(meta.first_author):
+        if surname and not same_name(surname, meta.first_author):
             return "第一作者不符"
     venues = (record.get("container-title") or []) + (record.get("short-container-title") or [])
-    if venues and max(title_similarity(meta.venue, v) for v in venues) < TITLE_MATCH:
+    if venues and max(title_similarity(fold_text(meta.venue), fold_text(v)) for v in venues) < TITLE_MATCH:
         return "出版來源不符"
     return ""
 
@@ -161,11 +181,13 @@ def _document_problem(meta, raw, full):
         return "來源首頁 DOI 不符"
     if full.source in {"oa_pdf", "oa_html", "bib_url_pdf", "bib_url_html"} and meta.title and meta.first_author:
         # Do not trust a repository link solely because an index listed it under a DOI.
-        folded = normalize_title(front)
-        if normalize_title(meta.title).replace(" ", "") not in folded.replace(" ", ""):
+        folded = fold_text(front)
+        if fold_text(meta.title).replace(" ", "") not in folded.replace(" ", ""):
             return "來源首頁未能核對完整篇名"
-        author = normalize_title(meta.first_author).split()
-        if not author or not re.search(r"\b" + re.escape(author[-1]) + r"\d*\b", folded):
+        spellings = [(folded, fold_text(meta.first_author).split()),
+                     (fold_text(front, german=True), fold_text(meta.first_author, german=True).split())]
+        if not any(author and re.search(r"\b" + re.escape(author[-1]) + r"\d*\b", text)
+                   for text, author in spellings):
             return "來源首頁未能核對作者"
     return ""
 
@@ -242,7 +264,7 @@ class LegacyEvidenceProvider:
                 if official := crossref_title(record):
                     if problem := _record_conflict(meta, record):
                         return replace(reference, identity_status="identifier_conflict", note=problem)
-                    restore = _omitted_subtitle(raw, meta, record)
+                    restore = _omitted_subtitle(raw, meta, record) or _matches_main_title(meta, record)
                     if not restore and meta.title and title_similarity(meta.title, official) < TITLE_MATCH:
                         return replace(reference, identity_status="title_disagreement",
                                        note="原書目篇名與 DOI 的 Crossref 正式篇名衝突")
@@ -259,7 +281,9 @@ class LegacyEvidenceProvider:
         if not meta.has_identifier and self.resolver.match_references:
             decision = match_reference(raw, meta, self.resolver.lookup.http)
             if decision.confirmed:
-                if meta.title and title_similarity(meta.title, decision.title) < TITLE_MATCH:
+                if meta.title and max(
+                        title_similarity(meta.title, decision.title),
+                        0 if meta.venue else title_similarity(meta.title, decision.main_title)) < TITLE_MATCH:
                     return replace(reference, identity_status="title_disagreement", note=decision.note)
                 return replace(reference, title=decision.title, doi=decision.doi or reference.doi,
                                identity_status="crossref_match", note=decision.note, title_source="crossref",
@@ -446,6 +470,9 @@ class LegacyEvidenceProvider:
             if full.ok and not prefer_abstract:
                 counted_as = linked
                 if full.source == "organization_pdf" and reference.identity_status == "low_score":
+                    counted_as = "linked_to_checked_reference"
+                if full.source == "manual_upload" and reference.identity_state != "conflict":
+                    # UploadEvidenceProvider has matched the file itself to this bibliography entry.
                     counted_as = "linked_to_checked_reference"
                 if requested_version and (not full.resolved_url or full_relation != "matched"):
                     counted_as = "source_version_unverified"
